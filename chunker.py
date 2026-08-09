@@ -18,7 +18,7 @@ from tree_sitter import Language, Node, Parser
 # new node handling, etc.) - indexer.py compares this against what a .db was built with and
 # forces a full reindex on mismatch, since file-content hashes alone can't detect that a def
 # unchanged in the codebase should now be re-chunked differently.
-CHUNKER_VERSION = 10
+CHUNKER_VERSION = 11  # #52: Python if/try blocks now transparent to chunking
 
 FUNCTION_VALUE_TYPES = frozenset({"arrow_function", "function_expression", "function"})
 
@@ -220,8 +220,22 @@ def _strip_export_macros(source: bytes) -> bytes:
 # opaque top-level node. These node types are "transparent": their content children get
 # spliced into the enclosing sibling sequence (top-level, or a struct/union body) as if the
 # wrapper wasn't there, recursively (an #ifdef's #else branch is itself transparent, etc).
+#
+# Python has the same class of idiom with no C-preprocessor equivalent: a module-level (or
+# class-body-level) `if`/`try` routinely wraps real, permanent definitions - optional-dependency
+# detection (`if has_triton():`), `if TYPE_CHECKING:`, version checks, `try: import cython_ext
+# except ImportError: def fallback(): ...`. Unhandled, ANY definition inside such a block is not
+# merely mis-attributed but entirely absent from chunking - confirmed on a real PyTorch file
+# (torch/sparse/_triton_ops.py, 2602 lines) where the whole second half, wrapped in
+# `if has_triton():`, produced zero chunks (issue #52). Included here unconditionally, same as
+# the C-preprocessor case doesn't care what a `#ifdef` macro actually is - not gated on
+# recognizing a specific condition like `TYPE_CHECKING` (that kind of semantic gating belongs to
+# import-graph correctness, see imports.py's `_is_type_checking_condition`, a different concern:
+# chunking wants every real code segment retrievable regardless of whether it executes).
 TRANSPARENT_CONTAINER_TYPES = frozenset({
     "preproc_ifdef", "preproc_if", "preproc_elif", "preproc_else", "linkage_specification",
+    "if_statement", "elif_clause", "else_clause",
+    "try_statement", "except_clause", "except_group_clause", "finally_clause",
 })
 # Per-container field name(s) holding the condition/tag/type part rather than real content -
 # these must NOT be spliced in alongside the actual body (an `identifier` macro name or a
@@ -237,6 +251,46 @@ _TRANSPARENT_CONTAINER_SKIP_FIELDS: dict[str, frozenset[str]] = {
 _TRANSPARENT_CONTAINER_DESCEND_FIELD: dict[str, str] = {
     "linkage_specification": "body",
 }
+# Python's `if`/`try` family: too heterogeneous in shape for the two simple dispatch tables
+# above (a `block`'s content is one level deeper than the C-preprocessor case, `if_statement`
+# can have MULTIPLE `alternative`-field children - one per elif/else, so `child_by_field_name`
+# would silently drop all but the first - and try_statement's except/else/finally clauses carry
+# no field name of their own at all, confirmed via a direct grammar dump) - handled by its own
+# content-gathering function instead of forcing an awkward fit into the C-shaped dispatch.
+_PY_CONDITIONAL_TYPES = frozenset({
+    "if_statement", "elif_clause", "else_clause",
+    "try_statement", "except_clause", "except_group_clause", "finally_clause",
+})
+
+
+def _py_conditional_content(node: Node) -> list[Node]:
+    """Real statement content of one Python if/try-family node, one level past its `block`
+    wrapper (a block's own named_children are the real statements - the block itself is just a
+    grouping node, same reason linkage_specification needs its own one-level unwrap above).
+    `if_statement`'s `alternative` children (elif_clause/else_clause) are appended AS NODES, not
+    unwrapped here - _flatten_transparent's own recursion handles each in turn, since they're
+    members of this same type set."""
+    if node.type in ("if_statement", "elif_clause"):
+        consequence = node.child_by_field_name("consequence")
+        content = list(consequence.named_children) if consequence is not None else []
+        if node.type == "if_statement":
+            content.extend(node.children_by_field_name("alternative"))
+        return content
+    if node.type == "else_clause":
+        body = node.child_by_field_name("body")
+        return list(body.named_children) if body is not None else []
+    if node.type == "try_statement":
+        body = node.child_by_field_name("body")
+        content = list(body.named_children) if body is not None else []
+        content.extend(
+            c for c in node.named_children
+            if c.type in ("except_clause", "except_group_clause", "else_clause", "finally_clause")
+        )
+        return content
+    # except_clause / except_group_clause / finally_clause: body is an unnamed positional
+    # child (no field name at all at this level) - the only "block" among named_children.
+    block = next((c for c in node.named_children if c.type == "block"), None)
+    return list(block.named_children) if block is not None else []
 
 
 def _flatten_transparent(nodes: Sequence[Node]) -> list[Node]:
@@ -245,16 +299,19 @@ def _flatten_transparent(nodes: Sequence[Node]) -> list[Node]:
         if node.type not in TRANSPARENT_CONTAINER_TYPES:
             result.append(node)
             continue
-        descend_field = _TRANSPARENT_CONTAINER_DESCEND_FIELD.get(node.type)
-        if descend_field is not None:
-            body = node.child_by_field_name(descend_field)
-            children = list(body.named_children) if body is not None else []
+        if node.type in _PY_CONDITIONAL_TYPES:
+            children = _py_conditional_content(node)
         else:
-            skip_fields = _TRANSPARENT_CONTAINER_SKIP_FIELDS.get(node.type, frozenset())
-            children = [
-                child for i, child in enumerate(node.children)
-                if child.is_named and node.field_name_for_child(i) not in skip_fields
-            ]
+            descend_field = _TRANSPARENT_CONTAINER_DESCEND_FIELD.get(node.type)
+            if descend_field is not None:
+                body = node.child_by_field_name(descend_field)
+                children = list(body.named_children) if body is not None else []
+            else:
+                skip_fields = _TRANSPARENT_CONTAINER_SKIP_FIELDS.get(node.type, frozenset())
+                children = [
+                    child for i, child in enumerate(node.children)
+                    if child.is_named and node.field_name_for_child(i) not in skip_fields
+                ]
         result.extend(_flatten_transparent(children))
     return result
 

@@ -134,6 +134,80 @@ def test_python_with_statement_swept_as_block(tmp_path, write_file):
     assert "list_task_statuses" in chunks[0].text
 
 
+def test_python_module_level_if_elif_else_all_branches_chunked(tmp_path, write_file):
+    # issue #52: a module-level conditional-definition block (optional-dependency detection,
+    # `if has_triton():`-style) used to produce ZERO chunks for anything defined inside it.
+    src = (
+        "if has_triton():\n"
+        "    def use_triton():\n"
+        "        pass\n"
+        "elif has_other_backend():\n"
+        "    def use_other():\n"
+        "        pass\n"
+        "else:\n"
+        "    def use_fallback():\n"
+        "        pass\n"
+    )
+    p = write_file(tmp_path, "mod.py", src)
+    chunks = chunk_file(p)
+    names = {c.name for c in chunks}
+    assert names == {"use_triton", "use_other", "use_fallback"}
+
+
+def test_python_try_except_else_finally_all_clauses_chunked(tmp_path, write_file):
+    src = (
+        "try:\n"
+        "    import triton\n"
+        "except ImportError:\n"
+        "    def fallback():\n"
+        "        pass\n"
+        "else:\n"
+        "    def triton_available():\n"
+        "        pass\n"
+        "finally:\n"
+        "    def cleanup():\n"
+        "        pass\n"
+    )
+    p = write_file(tmp_path, "mod.py", src)
+    chunks = chunk_file(p)
+    names = {c.name for c in chunks}
+    assert names == {"fallback", "triton_available", "cleanup"}
+
+
+def test_python_class_body_conditional_method_chunked(tmp_path, write_file):
+    src = (
+        "class Foo:\n"
+        "    if PY3:\n"
+        "        def method(self):\n"
+        "            pass\n"
+        "    else:\n"
+        "        def method(self):\n"
+        "            pass\n"
+    )
+    p = write_file(tmp_path, "mod.py", src)
+    chunks = chunk_file(p)
+    method_chunks = [c for c in chunks if c.node_type == "method"]
+    assert len(method_chunks) == 2
+    assert all(c.name == "Foo.method" for c in method_chunks)
+
+
+def test_python_conditional_block_alongside_plain_function(tmp_path, write_file):
+    # A regular top-level function/class elsewhere in the same file is unaffected by a
+    # conditional block appearing before or after it.
+    src = (
+        "def plain():\n"
+        "    pass\n"
+        "\n"
+        "if has_triton():\n"
+        "    def conditional():\n"
+        "        pass\n"
+    )
+    p = write_file(tmp_path, "mod.py", src)
+    chunks = chunk_file(p)
+    names = {c.name for c in chunks}
+    assert names == {"plain", "conditional"}
+
+
 def test_python_import_statements_ignored(tmp_path, write_file):
     src = (
         "import os\n"
