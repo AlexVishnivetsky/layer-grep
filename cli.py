@@ -45,8 +45,9 @@ def _run_index(argv: list[str]) -> None:
     project_root = Path(args.root).resolve()
     index_root = (project_root / args.subdir) if args.subdir else project_root
     model_name = args.model or model_config.MODEL_NAME
+    project_config = pconfig.load_project_config(project_root)
 
-    db_path = indexer.default_db_path(project_root, model_name)
+    db_path = indexer.default_db_path(project_root, model_name, project_config.data_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = db_schema.open_db(db_path, model_name, project_root)
 
@@ -58,7 +59,6 @@ def _run_index(argv: list[str]) -> None:
         for e in stats["parse_errors"][:20]:
             print(f"  {e}")
 
-    project_config = pconfig.load_project_config(project_root)
     for rel_path in project_config.translations_files:
         translations_file = project_root / rel_path
         if translations_file.is_file():
@@ -105,14 +105,14 @@ def _run_calibrate_thresholds(argv: list[str]) -> None:
 
     project_root = Path(args.root).resolve()
     model_name = args.model or model_config.MODEL_NAME
-    db_path = indexer.default_db_path(project_root, model_name)
+    project_config = pconfig.load_project_config(project_root)
+    db_path = indexer.default_db_path(project_root, model_name, project_config.data_dir)
     if not db_path.is_file():
         print(f"no index found at {db_path} - run `layergrep index` first", file=sys.stderr)
         sys.exit(1)
 
     conn = db_schema.open_db(db_path, model_name, project_root)
     _warn_if_stale(conn)
-    project_config = pconfig.load_project_config(project_root)
 
     literal_counts = calibration.literal_match_counts(conn, sample=args.sample)
     import_counts = calibration.import_target_counts(conn)
@@ -148,7 +148,8 @@ def _run_search(argv: list[str]) -> None:
 
     project_root = Path(args.root).resolve()
     model_name = args.model or model_config.MODEL_NAME
-    db_path = indexer.default_db_path(project_root, model_name)
+    project_config = pconfig.load_project_config(project_root)
+    db_path = indexer.default_db_path(project_root, model_name, project_config.data_dir)
     if not db_path.is_file():
         print(f"no index found at {db_path} - run `layergrep index` first", file=sys.stderr)
         sys.exit(1)

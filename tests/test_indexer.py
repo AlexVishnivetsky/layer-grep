@@ -81,6 +81,15 @@ def test_default_db_path_scopes_by_model():
     assert p2.name == "bge-m3.db"
 
 
+def test_default_db_path_data_dir_relocates_outside_root(tmp_path):
+    root = tmp_path / "webapp"
+    root.mkdir()
+    default = indexer.default_db_path(root, "BAAI/bge-m3")
+    relocated = indexer.default_db_path(root, "BAAI/bge-m3", data_dir="..")
+    assert default == root / ".layergrep" / "bge-m3.db"
+    assert relocated == tmp_path.resolve() / ".layergrep" / "bge-m3.db"
+
+
 @pytest.mark.slow
 class TestIndexProjectRealModel:
     def _open(self, tmp_path):

@@ -137,10 +137,11 @@ model). Three tools are exposed:
 ## Configuration: `.layergrep.json`
 
 Optional, lives at the target project's root (not inside `.layergrep/`,
-which holds only generated artifacts — the index DB and log — and should be
-gitignored). Missing entirely → everything falls into one `default_layer`,
-which is a valid, honest result for a project that hasn't been configured
-yet — never silently reuses another project's layer rules.
+which holds only generated artifacts — the index DB and log — and should
+normally be gitignored, unless relocated out of the project root entirely
+via `data_dir`, see below). Missing entirely → everything falls into one
+`default_layer`, which is a valid, honest result for a project that hasn't
+been configured yet — never silently reuses another project's layer rules.
 
 ```json
 {
@@ -159,7 +160,8 @@ yet — never silently reuses another project's layer rules.
     {"name": "audio-engine", "dirs": [], "files": ["engine.rs", "Deck.tsx"]}
   ],
   "literal_noise_threshold": 30,
-  "import_noise_threshold": 15
+  "import_noise_threshold": 15,
+  "data_dir": ".."
 }
 ```
 
@@ -174,6 +176,7 @@ yet — never silently reuses another project's layer rules.
 | `modules` | `[]` | `(name, dirs, files)` rules, checked before module_depth — for a business entity that crosses a directory boundary depth alone can't express (e.g. a frontend/backend split where the same feature has one file on each side) |
 | `literal_noise_threshold` | `30` | max corpus-wide matches before a literal is treated as too generic to be a useful cross-layer link |
 | `import_noise_threshold` | `15` | max distinct importers before an import target is treated as a shared utility, not a feature-specific link |
+| `data_dir` | `null` | relocates `.layergrep/` (the index DB + log) out from under the project root — relative to root unless absolute, e.g. `".."` puts it as a sibling of root instead of inside it. For a project root that's synced wholesale to a remote server/shared drive by some outside tool: `.layergrep/` never needs a per-tool exclude rule (or a `.gitignore` entry for that purpose) because it was never inside the synced tree to begin with |
 
 `layergrep init-config` drafts this file from common Flask/Django/FastAPI/
 Express/React-shaped conventions — review before relying on it, it can't
