@@ -36,3 +36,19 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-push]
+
+      # Advisory, not a gate - deliberately never fails the hook (`|| true`). Catches known
+      # CVEs in pinned dependency *versions* (what Dependabot doesn't check - it only
+      # proposes version bumps on a schedule, regardless of whether the pinned version has a
+      # known vulnerability right now), but most hits here are in transitive deps pulled in
+      # by torch/sentence-transformers/mcp that this project doesn't control the version of
+      # directly - blocking every commit/push on those would mean the hook stays red
+      # indefinitely, waiting on upstream fixes nobody here can force. Network-dependent
+      # (queries the PyPI/OSV vulnerability feed) and slower than the static-analysis hooks
+      # above, same reasoning as pytest for running at push time, not every commit.
+      - id: pip-audit
+        name: pip-audit (advisory - reports known CVEs in dependencies, never blocks)
+        entry: bash -c "pip-audit --skip-editable --desc || true"
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

@@ -237,13 +237,21 @@ commit instead of after a push):
 
 ```bash
 pre-commit install                        # ruff/mypy/bandit before every commit
-pre-commit install --hook-type pre-push   # full (non-"slow") test suite before every push
+pre-commit install --hook-type pre-push   # full (non-"slow") test suite + pip-audit before every push
 ```
 
 They run via whatever's already installed in your activated dev venv (`language: system` in
 `.pre-commit-config.yaml`), not a separate managed environment — so a local run always
 matches a manual `ruff check .`/`mypy .`/`bandit ...` invocation exactly, with nothing to
 keep in sync.
+
+`pip-audit` (checks pinned dependency versions against known CVEs — the gap Dependabot
+leaves, since it only proposes version bumps on a schedule, not whether what's pinned right
+now has a known vulnerability) is advisory everywhere it runs — in CI and in the pre-push
+hook — and never blocks a push or a build. Most findings land in transitive dependencies
+pulled in by `torch`/`sentence-transformers`/`mcp` that this project doesn't control the
+version of directly, so treating every hit as a hard failure would leave the check
+permanently red waiting on upstream.
 
 ## Related reading
 
