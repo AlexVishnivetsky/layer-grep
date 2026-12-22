@@ -29,12 +29,19 @@ differentiator.
    grouped too, so plain data/config files aren't invisible to search. JSON
    files (e.g. translation catalogs) get both an exact literal lookup and
    adaptive size-budgeted chunking for semantic search.
-2. **Embedding** — each chunk is embedded with a configurable
+2. **Secret filtering** — before a changed file is chunked, its content is
+   scanned with [`detect-secrets`](https://github.com/Yelp/detect-secrets).
+   If anything secret-shaped is found, the *whole file* is left out of the
+   index (not just the matched line) and reported back, so a credential
+   never ends up embedded as a vector or stored in a literal-search table.
+   Automatically reindexed once the secret is removed — no manual
+   re-trigger needed.
+3. **Embedding** — each chunk is embedded with a configurable
    sentence-transformers model (default `intfloat/multilingual-e5-small`;
    also supports `bge-small`/`bge-m3`/`e5-large`/the `Qwen3-Embedding` family).
    Stored in SQLite via [`sqlite-vec`](https://github.com/asg017/sqlite-vec) —
    no external vector database.
-3. **Retrieval** — hybrid: literal grep on exact identifiers/paths first,
+4. **Retrieval** — hybrid: literal grep on exact identifiers/paths first,
    then per-`(layer, module)` vector search (top-k *within* each bucket, not
    overall — the reason results don't collapse into a single dominant
    category), then two structural expansion passes: the import graph
@@ -43,7 +50,7 @@ differentiator.
    shared string literals across layers (language-agnostic, works
    everywhere — e.g. a route path used by both a JS frontend and a Python
    backend).
-4. **Everything is project-specific and configurable**, not hardcoded —
+5. **Everything is project-specific and configurable**, not hardcoded —
    layer rules, translation file paths, module depth, and noise-filtering
    thresholds all live in `.layergrep.json` (see below).
 

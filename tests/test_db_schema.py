@@ -260,6 +260,27 @@ def test_open_db_no_notice_when_bumped_group_has_no_matching_files(tmp_path, wri
     conn2.close()
 
 
+def test_open_db_records_notice_when_secrets_version_bumps(tmp_path, write_file):
+    # Same wipe-and-reprocess treatment as a chunker_version bump (see db_schema.py) - a
+    # secret already sitting in an already-indexed project needs to be re-scanned, not just
+    # files that change content going forward.
+    write_file(tmp_path, "a.py", "import os\n")
+    conn = _make_conn(tmp_path)
+    conn.execute(
+        "INSERT INTO files (path, content_hash) VALUES (?, 'h')", (str(tmp_path / "a.py"),)
+    )
+    conn.execute("UPDATE meta SET value = '0' WHERE key = 'secrets_version'")
+    conn.commit()
+    conn.close()
+
+    conn2 = _make_conn(tmp_path)
+    notice = db_schema.get_pending_reindex_notice(conn2)
+    assert notice is not None
+    assert "secrets" in notice
+    assert conn2.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
+    conn2.close()
+
+
 def test_clear_pending_reindex_notice_removes_it(tmp_path, write_file):
     write_file(tmp_path, "a.py", "import os\n")
     conn = _make_conn(tmp_path)

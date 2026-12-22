@@ -184,6 +184,50 @@ class TestIndexProjectRealModel:
         names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
         assert names == {"good"}
 
+    def test_index_project_skips_file_containing_a_secret(self, tmp_path, write_file):
+        write_file(tmp_path, "good.py", "def handler():\n    return 1\n")
+        write_file(tmp_path, "bad.py", 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+        conn = self._open(tmp_path)
+        stats = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+
+        assert len(stats["secrets_skipped"]) == 1
+        assert "bad.py" in stats["secrets_skipped"][0]
+        names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
+        assert names == {"handler"}
+        known_paths = {row[0] for row in conn.execute("SELECT path FROM files")}
+        assert str(tmp_path / "bad.py") not in known_paths
+        assert str(tmp_path / "good.py") in known_paths
+
+    def test_index_project_rescans_secret_file_every_run_until_fixed(self, tmp_path, write_file):
+        write_file(tmp_path, "bad.py", 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+        conn = self._open(tmp_path)
+        stats1 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert len(stats1["secrets_skipped"]) == 1
+
+        # no `files` row was ever written for it - a rerun with no changes at all must keep
+        # re-scanning it (not silently drop it from both "changed" and "unchanged"), so the
+        # moment the secret is removed it's picked back up automatically.
+        stats2 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert len(stats2["secrets_skipped"]) == 1
+        assert stats2["unchanged_files"] == 0
+
+        write_file(tmp_path, "bad.py", "def handler():\n    return 1\n")
+        stats3 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert stats3["secrets_skipped"] == []
+        names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
+        assert names == {"handler"}
+
+    def test_index_json_translations_skips_file_containing_a_secret(self, tmp_path, write_file):
+        write_file(tmp_path, "langs/ru.json", '{"aws_key": "AKIAIOSFODNN7EXAMPLE"}')
+        conn = self._open(tmp_path)
+        stats = indexer.index_json_translations(conn, tmp_path / "langs" / "ru.json", tmp_path,
+                                                  model_name=model_config.MODEL_NAME)
+
+        assert stats["secret_skipped"] is not None
+        assert stats["new_entries"] == 0
+        assert stats["new_chunks"] == 0
+        assert conn.execute("SELECT COUNT(*) FROM json_entries").fetchone()[0] == 0
+
     def test_index_json_translations_creates_literal_and_vector_entries(self, tmp_path, write_file):
         write_file(tmp_path, "langs/ru.json", '{"greeting": "Привет", "farewell": "Пока"}')
         conn = self._open(tmp_path)

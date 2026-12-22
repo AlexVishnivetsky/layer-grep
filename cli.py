@@ -58,6 +58,10 @@ def _run_index(argv: list[str]) -> None:
         print(f"parse errors ({len(stats['parse_errors'])}):")
         for e in stats["parse_errors"][:20]:
             print(f"  {e}")
+    if stats["secrets_skipped"]:
+        print(f"secrets detected - skipped entirely ({len(stats['secrets_skipped'])}):")
+        for s in stats["secrets_skipped"][:20]:
+            print(f"  {s}")
 
     for rel_path in project_config.translations_files:
         translations_file = project_root / rel_path
@@ -65,6 +69,8 @@ def _run_index(argv: list[str]) -> None:
             json_stats = indexer.index_json_translations(conn, translations_file, project_root, model_name=model_name)
             print(f"[{rel_path}] changed={json_stats['changed']} "
                   f"entries={json_stats['new_entries']} chunks={json_stats['new_chunks']}")
+            if json_stats["secret_skipped"]:
+                print(f"  secret detected - skipped entirely: {json_stats['secret_skipped']}")
 
     # A real reindex just ran - whatever version-triggered wipe open_db() may have flagged
     # is addressed now, regardless of how it got flagged.
