@@ -89,6 +89,19 @@ def _delete_file_chunks(conn: sqlite3.Connection, file_path: str) -> None:
         conn.execute("DELETE FROM chunks WHERE file_path = ?", (file_path,))
 
 
+def _is_secrets_allowlisted(path: Path, project_root: Path, allowlist: frozenset[str]) -> bool:
+    if not allowlist:
+        return False
+    try:
+        rel = path.relative_to(project_root).as_posix()
+    except ValueError:
+        # path isn't under project_root (e.g. a monorepo sibling package indexed with its
+        # own `root` - see index_project's docstring) - nothing in a project_root-relative
+        # allowlist could ever match it anyway
+        return False
+    return rel in allowlist
+
+
 def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None = None,
                    project_root: Path | None = None, force: bool = False) -> dict:
     model_name = model_name or model_config.MODEL_NAME
@@ -138,7 +151,10 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
             key = str(path)
             _delete_file_chunks(conn, key)
 
-            secret_type = secrets_filter.detected_secret_type(path)
+            secret_type = (
+                None if _is_secrets_allowlisted(path, project_root, project_config.secrets_allowlist)
+                else secrets_filter.detected_secret_type(path)
+            )
             if secret_type is not None:
                 # Deliberately no `files` row written - same mechanism that already makes a
                 # genuinely-new file "changed" makes this one "changed" again on every future
@@ -239,8 +255,12 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
     _delete_file_chunks(conn, key)
     conn.execute("DELETE FROM json_entries WHERE file_path = ?", (key,))
 
-    with secrets_filter.secret_scan_session():
-        secret_type = secrets_filter.detected_secret_type(path)
+    project_config = pconfig.load_project_config(project_root)
+    if _is_secrets_allowlisted(path, project_root, project_config.secrets_allowlist):
+        secret_type = None
+    else:
+        with secrets_filter.secret_scan_session():
+            secret_type = secrets_filter.detected_secret_type(path)
     if secret_type is not None:
         # No `files` row written, same reasoning as index_project()'s loop - re-checked
         # (and re-indexed) automatically next run once the secret is gone, no extra state.

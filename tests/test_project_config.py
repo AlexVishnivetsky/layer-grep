@@ -16,6 +16,7 @@ def test_load_project_config_defaults_when_no_file(tmp_path):
     assert cfg.module_depth == 1
     assert cfg.module_rules == []
     assert cfg.data_dir is None
+    assert cfg.secrets_allowlist == frozenset()
     assert "no .layergrep.json" in cfg.source or cfg.source == "defaults (no .layergrep.json found)"
 
 
@@ -34,6 +35,7 @@ def test_load_project_config_parses_full_file(tmp_path, write_file):
             {"name": "audio-engine", "dirs": [], "files": ["engine.rs", "Deck.tsx"]},
         ],
         "data_dir": "..",
+        "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"],
     }
     write_file(tmp_path, ".layergrep.json", json.dumps(raw))
 
@@ -49,6 +51,7 @@ def test_load_project_config_parses_full_file(tmp_path, write_file):
     assert cfg.module_depth == 2
     assert cfg.module_rules == [("audio-engine", (), ("engine.rs", "Deck.tsx"))]
     assert cfg.data_dir == ".."
+    assert cfg.secrets_allowlist == frozenset({"ontime/components/config_generator/cdr_processor.py"})
     assert str(tmp_path) in cfg.source
 
 
