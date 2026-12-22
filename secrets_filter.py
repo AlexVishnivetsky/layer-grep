@@ -15,18 +15,26 @@ from detect_secrets.settings import default_settings
 
 # Not a credential - a bare public IP address in a comment/test fixture/config would
 # otherwise drop a whole file from the index for containing something as mundane as
-# "8.8.8.8". Every other plugin in detect-secrets' default set is left as configured - the
-# whole point of reaching for this library over hand-rolled regex is trusting its
-# calibrated, maintained ruleset (entropy thresholds, plus the templated-secret/UUID/
-# lock-file/allowlist-comment filters it already applies), not re-tuning it plugin by plugin.
-_DISABLED_PLUGINS = ("IPPublicDetector",)
+# "8.8.8.8".
+#
+# Base64HighEntropyString/HexHighEntropyString are disabled too - measured on a real
+# ~8500-file production codebase, these two accounted for 190 of 200 flagged files and
+# EVERY one was a false positive (alembic migration revision hashes, base64-ish constant
+# names, vendored JS libs/data-URIs) - on source code specifically, a high-entropy string
+# is far more often a hash/id/encoded-constant than a secret, unlike in a plain-text
+# config or .env file. Every other plugin in detect-secrets' default set is left as
+# configured and already covers provider-prefixed secrets (AWS/GitHub/Slack/Stripe/JWT/
+# private keys/etc.) and KeywordDetector covers generic `password = "..."` assignments -
+# the whole point of reaching for this library over hand-rolled regex is trusting that
+# part of its calibrated, maintained ruleset.
+_DISABLED_PLUGINS = ("IPPublicDetector", "Base64HighEntropyString", "HexHighEntropyString")
 
 # Bumped whenever the detection ruleset changes meaningfully (a plugin added/removed/
 # reconfigured) - forces one full reindex via db_schema.py's existing version-migration
 # mechanism (same mechanism as CHUNKER_VERSION), so a secret already sitting in an
 # already-indexed project gets caught retroactively instead of only on its next content
-# change.
-SECRETS_VERSION = 1
+# change. v2: disabled the two entropy plugins above.
+SECRETS_VERSION = 2
 
 
 @contextmanager

@@ -58,6 +58,16 @@ class ProjectConfig:
     # a project-specific exclude rule in THAT tool for every such project, where a sync tool
     # even offers one, instead of simply never being inside the synced tree to begin with.
     data_dir: str | None = None
+    # Project-root-relative paths (exact match, same convention as translations_files - not
+    # bare names, not glob patterns) where a secret-shaped string is known to not be an
+    # actual secret - e.g. a comment documenting an unrelated data format that coincidentally
+    # matches a credential's shape (a timestamp:uuid pair matching a Telegram bot token's
+    # digits:35-chars pattern). secrets_filter.py skips scanning these files entirely.
+    # Deliberately file-level, not line-level: detect-secrets' own `# pragma: allowlist
+    # secret` line comment already covers the line-level case, but editing that comment into
+    # a project's own source isn't always this tool's call to make (indexing someone else's
+    # codebase, a vendored file) - this is the project-config-side equivalent for that case.
+    secrets_allowlist: frozenset[str] = frozenset()
     source: str = "defaults (no .layergrep.json found)"
 
 
@@ -98,6 +108,7 @@ def load_project_config(project_root: Path) -> ProjectConfig:
             literal_noise_threshold=raw.get("literal_noise_threshold", 30),
             import_noise_threshold=raw.get("import_noise_threshold", 15),
             data_dir=raw.get("data_dir"),
+            secrets_allowlist=frozenset(raw.get("secrets_allowlist", [])),
             source=str(config_path),
         )
         logger.info(f"load_project_config({project_root}): loaded {len(layer_rules)} layer rules from {config_path}")

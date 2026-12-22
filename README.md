@@ -35,7 +35,8 @@ differentiator.
    index (not just the matched line) and reported back, so a credential
    never ends up embedded as a vector or stored in a literal-search table.
    Automatically reindexed once the secret is removed — no manual
-   re-trigger needed.
+   re-trigger needed. A specific known-false-positive file can be exempted
+   via `secrets_allowlist` (see [Configuration](#configuration-layergrepjson)).
 3. **Embedding** — each chunk is embedded with a configurable
    sentence-transformers model (default `intfloat/multilingual-e5-small`;
    also supports `bge-small`/`bge-m3`/`e5-large`/the `Qwen3-Embedding` family).
@@ -168,7 +169,8 @@ been configured yet — never silently reuses another project's layer rules.
   ],
   "literal_noise_threshold": 30,
   "import_noise_threshold": 15,
-  "data_dir": ".."
+  "data_dir": "..",
+  "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"]
 }
 ```
 
@@ -184,6 +186,7 @@ been configured yet — never silently reuses another project's layer rules.
 | `literal_noise_threshold` | `30` | max corpus-wide matches before a literal is treated as too generic to be a useful cross-layer link |
 | `import_noise_threshold` | `15` | max distinct importers before an import target is treated as a shared utility, not a feature-specific link |
 | `data_dir` | `null` | relocates `.layergrep/` (the index DB + log) out from under the project root — relative to root unless absolute, e.g. `".."` puts it as a sibling of root instead of inside it. For a project root that's synced wholesale to a remote server/shared drive by some outside tool: `.layergrep/` never needs a per-tool exclude rule (or a `.gitignore` entry for that purpose) because it was never inside the synced tree to begin with |
+| `secrets_allowlist` | `[]` | project-root-relative paths (exact match) that are always indexed even if they contain a secret-shaped string — for a file where that's a known false positive (e.g. a comment whose example data coincidentally matches a credential's shape) that you don't want to, or can't, fix with a `# pragma: allowlist secret` line comment in the file itself |
 
 `layergrep init-config` drafts this file from common Flask/Django/FastAPI/
 Express/React-shaped conventions — review before relying on it, it can't
