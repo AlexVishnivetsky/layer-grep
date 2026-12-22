@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import db_schema
@@ -79,6 +81,33 @@ def test_default_db_path_scopes_by_model():
     assert p1 != p2
     assert p1.name == "multilingual-e5-small.db"
     assert p2.name == "bge-m3.db"
+
+
+def test_is_secrets_allowlisted_matches_project_root_relative_path(tmp_path, write_file):
+    p = write_file(tmp_path, "app/cdr_processor.py", "x = 1\n")
+    assert indexer._is_secrets_allowlisted(p, tmp_path, frozenset({"app/cdr_processor.py"}))
+
+
+def test_is_secrets_allowlisted_false_for_unlisted_path(tmp_path, write_file):
+    p = write_file(tmp_path, "app/other.py", "x = 1\n")
+    assert not indexer._is_secrets_allowlisted(p, tmp_path, frozenset({"app/cdr_processor.py"}))
+
+
+def test_is_secrets_allowlisted_false_when_outside_project_root(tmp_path):
+    other_root = tmp_path / "sibling"
+    other_root.mkdir()
+    p = other_root / "cdr_processor.py"
+    p.write_text("x = 1\n")
+    assert not indexer._is_secrets_allowlisted(p, tmp_path / "proj", frozenset({"cdr_processor.py"}))
+
+
+def test_default_db_path_data_dir_relocates_outside_root(tmp_path):
+    root = tmp_path / "webapp"
+    root.mkdir()
+    default = indexer.default_db_path(root, "BAAI/bge-m3")
+    relocated = indexer.default_db_path(root, "BAAI/bge-m3", data_dir="..")
+    assert default == root / ".layergrep" / "bge-m3.db"
+    assert relocated == tmp_path.resolve() / ".layergrep" / "bge-m3.db"
 
 
 @pytest.mark.slow
@@ -174,6 +203,79 @@ class TestIndexProjectRealModel:
         assert "bad.py" in stats["parse_errors"][0]
         names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
         assert names == {"good"}
+
+    def test_index_project_skips_file_containing_a_secret(self, tmp_path, write_file):
+        write_file(tmp_path, "good.py", "def handler():\n    return 1\n")
+        write_file(tmp_path, "bad.py", 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+        conn = self._open(tmp_path)
+        stats = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+
+        assert len(stats["secrets_skipped"]) == 1
+        assert "bad.py" in stats["secrets_skipped"][0]
+        names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
+        assert names == {"handler"}
+        known_paths = {row[0] for row in conn.execute("SELECT path FROM files")}
+        assert str(tmp_path / "bad.py") not in known_paths
+        assert str(tmp_path / "good.py") in known_paths
+
+    def test_index_project_rescans_secret_file_every_run_until_fixed(self, tmp_path, write_file):
+        write_file(tmp_path, "bad.py", 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+        conn = self._open(tmp_path)
+        stats1 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert len(stats1["secrets_skipped"]) == 1
+
+        # no `files` row was ever written for it - a rerun with no changes at all must keep
+        # re-scanning it (not silently drop it from both "changed" and "unchanged"), so the
+        # moment the secret is removed it's picked back up automatically.
+        stats2 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert len(stats2["secrets_skipped"]) == 1
+        assert stats2["unchanged_files"] == 0
+
+        write_file(tmp_path, "bad.py", "def handler():\n    return 1\n")
+        stats3 = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+        assert stats3["secrets_skipped"] == []
+        names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
+        assert names == {"handler"}
+
+    def test_index_project_allowlisted_secret_file_is_indexed_normally(self, tmp_path, write_file):
+        # secrets_allowlist is the project-config escape hatch for a known false positive
+        # (e.g. a comment whose example data coincidentally matches a credential's shape) -
+        # the file must be indexed as if secrets_filter had never flagged it at all
+        write_file(tmp_path, "bad.py", 'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n\ndef handler():\n    return 1\n')
+        write_file(
+            tmp_path, ".layergrep.json", json.dumps({"secrets_allowlist": ["bad.py"]})
+        )
+        conn = self._open(tmp_path)
+        stats = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+
+        assert stats["secrets_skipped"] == []
+        names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
+        assert names == {"AWS_KEY", "handler"}
+        known_paths = {row[0] for row in conn.execute("SELECT path FROM files")}
+        assert str(tmp_path / "bad.py") in known_paths
+
+    def test_index_json_translations_skips_file_containing_a_secret(self, tmp_path, write_file):
+        write_file(tmp_path, "langs/ru.json", '{"aws_key": "AKIAIOSFODNN7EXAMPLE"}')
+        conn = self._open(tmp_path)
+        stats = indexer.index_json_translations(conn, tmp_path / "langs" / "ru.json", tmp_path,
+                                                  model_name=model_config.MODEL_NAME)
+
+        assert stats["secret_skipped"] is not None
+        assert stats["new_entries"] == 0
+        assert stats["new_chunks"] == 0
+        assert conn.execute("SELECT COUNT(*) FROM json_entries").fetchone()[0] == 0
+
+    def test_index_json_translations_allowlisted_secret_file_is_indexed_normally(self, tmp_path, write_file):
+        write_file(tmp_path, "langs/ru.json", '{"aws_key": "AKIAIOSFODNN7EXAMPLE"}')
+        write_file(tmp_path, ".layergrep.json", json.dumps({"secrets_allowlist": ["langs/ru.json"]}))
+        conn = self._open(tmp_path)
+        stats = indexer.index_json_translations(conn, tmp_path / "langs" / "ru.json", tmp_path,
+                                                  model_name=model_config.MODEL_NAME)
+
+        assert stats["secret_skipped"] is None
+        assert stats["new_entries"] == 1
+        entries = dict(conn.execute("SELECT key_path, value FROM json_entries").fetchall())
+        assert entries == {"aws_key": "AKIAIOSFODNN7EXAMPLE"}
 
     def test_index_json_translations_creates_literal_and_vector_entries(self, tmp_path, write_file):
         write_file(tmp_path, "langs/ru.json", '{"greeting": "Привет", "farewell": "Пока"}')

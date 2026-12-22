@@ -29,12 +29,20 @@ differentiator.
    grouped too, so plain data/config files aren't invisible to search. JSON
    files (e.g. translation catalogs) get both an exact literal lookup and
    adaptive size-budgeted chunking for semantic search.
-2. **Embedding** — each chunk is embedded with a configurable
+2. **Secret filtering** — before a changed file is chunked, its content is
+   scanned with [`detect-secrets`](https://github.com/Yelp/detect-secrets).
+   If anything secret-shaped is found, the *whole file* is left out of the
+   index (not just the matched line) and reported back, so a credential
+   never ends up embedded as a vector or stored in a literal-search table.
+   Automatically reindexed once the secret is removed — no manual
+   re-trigger needed. A specific known-false-positive file can be exempted
+   via `secrets_allowlist` (see [Configuration](#configuration-layergrepjson)).
+3. **Embedding** — each chunk is embedded with a configurable
    sentence-transformers model (default `intfloat/multilingual-e5-small`;
    also supports `bge-small`/`bge-m3`/`e5-large`/the `Qwen3-Embedding` family).
    Stored in SQLite via [`sqlite-vec`](https://github.com/asg017/sqlite-vec) —
    no external vector database.
-3. **Retrieval** — hybrid: literal grep on exact identifiers/paths first,
+4. **Retrieval** — hybrid: literal grep on exact identifiers/paths first,
    then per-`(layer, module)` vector search (top-k *within* each bucket, not
    overall — the reason results don't collapse into a single dominant
    category), then two structural expansion passes: the import graph
@@ -43,7 +51,7 @@ differentiator.
    shared string literals across layers (language-agnostic, works
    everywhere — e.g. a route path used by both a JS frontend and a Python
    backend).
-4. **Everything is project-specific and configurable**, not hardcoded —
+5. **Everything is project-specific and configurable**, not hardcoded —
    layer rules, translation file paths, module depth, and noise-filtering
    thresholds all live in `.layergrep.json` (see below).
 
@@ -137,10 +145,11 @@ model). Three tools are exposed:
 ## Configuration: `.layergrep.json`
 
 Optional, lives at the target project's root (not inside `.layergrep/`,
-which holds only generated artifacts — the index DB and log — and should be
-gitignored). Missing entirely → everything falls into one `default_layer`,
-which is a valid, honest result for a project that hasn't been configured
-yet — never silently reuses another project's layer rules.
+which holds only generated artifacts — the index DB and log — and should
+normally be gitignored, unless relocated out of the project root entirely
+via `data_dir`, see below). Missing entirely → everything falls into one
+`default_layer`, which is a valid, honest result for a project that hasn't
+been configured yet — never silently reuses another project's layer rules.
 
 ```json
 {
@@ -159,7 +168,9 @@ yet — never silently reuses another project's layer rules.
     {"name": "audio-engine", "dirs": [], "files": ["engine.rs", "Deck.tsx"]}
   ],
   "literal_noise_threshold": 30,
-  "import_noise_threshold": 15
+  "import_noise_threshold": 15,
+  "data_dir": "..",
+  "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"]
 }
 ```
 
@@ -174,6 +185,8 @@ yet — never silently reuses another project's layer rules.
 | `modules` | `[]` | `(name, dirs, files)` rules, checked before module_depth — for a business entity that crosses a directory boundary depth alone can't express (e.g. a frontend/backend split where the same feature has one file on each side) |
 | `literal_noise_threshold` | `30` | max corpus-wide matches before a literal is treated as too generic to be a useful cross-layer link |
 | `import_noise_threshold` | `15` | max distinct importers before an import target is treated as a shared utility, not a feature-specific link |
+| `data_dir` | `null` | relocates `.layergrep/` (the index DB + log) out from under the project root — relative to root unless absolute, e.g. `".."` puts it as a sibling of root instead of inside it. For a project root that's synced wholesale to a remote server/shared drive by some outside tool: `.layergrep/` never needs a per-tool exclude rule (or a `.gitignore` entry for that purpose) because it was never inside the synced tree to begin with |
+| `secrets_allowlist` | `[]` | project-root-relative paths (exact match) that are always indexed even if they contain a secret-shaped string — for a file where that's a known false positive (e.g. a comment whose example data coincidentally matches a credential's shape) that you don't want to, or can't, fix with a `# pragma: allowlist secret` line comment in the file itself |
 
 `layergrep init-config` drafts this file from common Flask/Django/FastAPI/
 Express/React-shaped conventions — review before relying on it, it can't

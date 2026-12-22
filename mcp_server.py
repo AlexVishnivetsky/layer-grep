@@ -22,15 +22,15 @@ INDEX_SUBDIR = os.environ.get("LAYERGREP_SUBDIR")  # e.g. "backend"; None = whol
 MODEL_NAME = os.environ.get("LAYERGREP_MODEL", model_config.MODEL_NAME)
 
 INDEX_ROOT = (PROJECT_ROOT / INDEX_SUBDIR) if INDEX_SUBDIR else PROJECT_ROOT
-DB_PATH = indexer.default_db_path(PROJECT_ROOT, MODEL_NAME)
 
 # Loaded once at module level (not just inside index_codebase) so layergrep's tool
 # description below can list this project's *actual* configured layers - the exact same
 # mcp_server.py file gets pointed at different projects via LAYERGREP_ROOT/.mcp.json, each
 # with its own .layergrep.json layer set - hardcoding one project's layer names into this
 # shared file would silently mislead whichever LLM client reads this tool's description on
-# every other project.
+# every other project. Loaded before DB_PATH below since DB_PATH needs PROJECT_CONFIG.data_dir.
 PROJECT_CONFIG = pconfig.load_project_config(PROJECT_ROOT)
+DB_PATH = indexer.default_db_path(PROJECT_ROOT, MODEL_NAME, PROJECT_CONFIG.data_dir)
 
 # File, not stdout/stderr: stdout is the stdio MCP transport itself (writing to it would
 # corrupt the protocol), and stderr only shows up via `claude --debug mcp` in the parent's
@@ -233,6 +233,9 @@ def index_codebase(force: bool = False) -> str:
         ]
         if stats["parse_errors"]:
             lines.append(f"parse errors: {len(stats['parse_errors'])} (first: {stats['parse_errors'][0]})")
+        if stats["secrets_skipped"]:
+            lines.append(f"secrets detected - skipped entirely: {len(stats['secrets_skipped'])} "
+                          f"(first: {stats['secrets_skipped'][0]})")
 
         for rel_path in PROJECT_CONFIG.translations_files:
             translations_file = PROJECT_ROOT / rel_path
@@ -241,6 +244,8 @@ def index_codebase(force: bool = False) -> str:
                                                                model_name=MODEL_NAME, force=force)
                 lines.append(f"{rel_path}: changed={json_stats['changed']} "
                               f"entries={json_stats['new_entries']} chunks={json_stats['new_chunks']}")
+                if json_stats["secret_skipped"]:
+                    lines.append(f"  {rel_path}: secret detected - skipped entirely: {json_stats['secret_skipped']}")
     except model_config.ModelNotCachedError:
         # index_project() writes files/imports rows for the changed set *before* the embed
         # step that actually needs the model (see indexer.py), all in the same uncommitted

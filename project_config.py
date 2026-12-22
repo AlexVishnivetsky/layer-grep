@@ -49,6 +49,25 @@ class ProjectConfig:
     # here instead of staying a fixed constant that only fits one project's scale.
     literal_noise_threshold: int = 30
     import_noise_threshold: int = 15
+    # Relocates the whole .layergrep/ dir (index DB + log, see indexer.default_db_path) out
+    # from under project_root - e.g. ".." puts it next to project_root instead of inside it.
+    # Resolved relative to project_root unless absolute. None (default) keeps the current
+    # behavior (.layergrep/ lives inside project_root). Motivating case: project_root is
+    # itself synced wholesale to a remote server/shared drive by some outside tool (rsync, a
+    # sync client, a deploy step) that the project has no say over - .layergrep/ would need
+    # a project-specific exclude rule in THAT tool for every such project, where a sync tool
+    # even offers one, instead of simply never being inside the synced tree to begin with.
+    data_dir: str | None = None
+    # Project-root-relative paths (exact match, same convention as translations_files - not
+    # bare names, not glob patterns) where a secret-shaped string is known to not be an
+    # actual secret - e.g. a comment documenting an unrelated data format that coincidentally
+    # matches a credential's shape (a timestamp:uuid pair matching a Telegram bot token's
+    # digits:35-chars pattern). secrets_filter.py skips scanning these files entirely.
+    # Deliberately file-level, not line-level: detect-secrets' own `# pragma: allowlist
+    # secret` line comment already covers the line-level case, but editing that comment into
+    # a project's own source isn't always this tool's call to make (indexing someone else's
+    # codebase, a vendored file) - this is the project-config-side equivalent for that case.
+    secrets_allowlist: frozenset[str] = frozenset()
     source: str = "defaults (no .layergrep.json found)"
 
 
@@ -88,12 +107,27 @@ def load_project_config(project_root: Path) -> ProjectConfig:
             module_rules=module_rules,
             literal_noise_threshold=raw.get("literal_noise_threshold", 30),
             import_noise_threshold=raw.get("import_noise_threshold", 15),
+            data_dir=raw.get("data_dir"),
+            secrets_allowlist=frozenset(raw.get("secrets_allowlist", [])),
             source=str(config_path),
         )
         logger.info(f"load_project_config({project_root}): loaded {len(layer_rules)} layer rules from {config_path}")
 
     _PROJECT_CONFIG_CACHE[project_root] = project_config
     return project_config
+
+
+def resolve_data_dir(project_root: Path, project_config: ProjectConfig) -> Path:
+    """Where .layergrep/ should actually live, per project_config.data_dir - project_root
+    itself when unset (current/default behavior). Path.__truediv__ already does the right
+    thing for both a relative value (joins under project_root, e.g. ".." -> project_root's
+    parent) and an absolute one (discards project_root entirely), so no branching needed
+    there - .resolve() afterward only collapses the literal ".."/"." segments left behind
+    (not meant to catch a project_root that doesn't exist yet; resolve() tolerates that
+    fine, same as _resolved_root above)."""
+    if project_config.data_dir is None:
+        return project_root
+    return (project_root / project_config.data_dir).resolve()
 
 
 def classify_layer(file_path: Path, project_config: ProjectConfig) -> str:

@@ -15,6 +15,8 @@ def test_load_project_config_defaults_when_no_file(tmp_path):
     assert cfg.forced_add == frozenset()
     assert cfg.module_depth == 1
     assert cfg.module_rules == []
+    assert cfg.data_dir is None
+    assert cfg.secrets_allowlist == frozenset()
     assert "no .layergrep.json" in cfg.source or cfg.source == "defaults (no .layergrep.json found)"
 
 
@@ -32,6 +34,8 @@ def test_load_project_config_parses_full_file(tmp_path, write_file):
         "modules": [
             {"name": "audio-engine", "dirs": [], "files": ["engine.rs", "Deck.tsx"]},
         ],
+        "data_dir": "..",
+        "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"],
     }
     write_file(tmp_path, ".layergrep.json", json.dumps(raw))
 
@@ -46,6 +50,8 @@ def test_load_project_config_parses_full_file(tmp_path, write_file):
     assert cfg.forced_add == frozenset({"target"})
     assert cfg.module_depth == 2
     assert cfg.module_rules == [("audio-engine", (), ("engine.rs", "Deck.tsx"))]
+    assert cfg.data_dir == ".."
+    assert cfg.secrets_allowlist == frozenset({"ontime/components/config_generator/cdr_processor.py"})
     assert str(tmp_path) in cfg.source
 
 
@@ -137,3 +143,22 @@ def test_classify_module_rule_falls_back_to_depth_when_unmatched(tmp_path):
     f.write_text("")
     rules = [("audio-engine", (), ("engine.rs",))]
     assert pconfig.classify_module(f, tmp_path, module_rules=rules) == "webapp"
+
+
+def test_resolve_data_dir_defaults_to_project_root(tmp_path):
+    cfg = pconfig.ProjectConfig()
+    assert pconfig.resolve_data_dir(tmp_path, cfg) == tmp_path
+
+
+def test_resolve_data_dir_relative_moves_outside_project_root(tmp_path):
+    # the motivating case: ".." relocates .layergrep/ to be a sibling of project_root
+    # instead of inside it, so a tool that mirrors/syncs project_root never has to be
+    # taught to skip it.
+    cfg = pconfig.ProjectConfig(data_dir="..")
+    assert pconfig.resolve_data_dir(tmp_path, cfg) == tmp_path.resolve().parent
+
+
+def test_resolve_data_dir_absolute_path_discards_project_root(tmp_path):
+    other = tmp_path.parent / "elsewhere"
+    cfg = pconfig.ProjectConfig(data_dir=str(other))
+    assert pconfig.resolve_data_dir(tmp_path, cfg) == other.resolve()
