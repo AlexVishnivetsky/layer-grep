@@ -84,8 +84,8 @@ def cross_layer_literal_links(
     by_layer: dict[str, dict[str, list[tuple]]],
     limit_per_literal: int = 3,
     noise_threshold: int = _LITERAL_NOISE_THRESHOLD,
-) -> dict[str, list[tuple[str, list[tuple]]]]:
-    """For each per-layer result, search its own literal strings (route paths, field/constant
+) -> dict[tuple[str, str], list[tuple[str, list[tuple]]]]:
+    """Keyed by the source chunk's (file_path, name). For each per-layer result, search its own literal strings (route paths, field/constant
     names - see _extract_chunk_literals) in chunks from *other* layers - complements, doesn't
     replace, the import-graph link: semantic similarity between layers can be weak (different
     language, different code style) even for the same feature, but a route path or field name
@@ -96,11 +96,10 @@ def cross_layer_literal_links(
     _LITERAL_NOISE_THRESHOLD's comment for the rationale. Callers with a ProjectConfig should
     pass its literal_noise_threshold instead of relying on the default, since the right
     cutoff depends on corpus size."""
-    links: dict[str, list[tuple[str, list[tuple]]]] = {}
+    links: dict[tuple[str, str], list[tuple[str, list[tuple]]]] = {}
     for source_layer, module_buckets in by_layer.items():
         for rows in module_buckets.values():
             for file_path, start, end, node_type, name, dist, text in rows:
-                source_key = f"{Path(file_path).name}::{name}"
                 for literal in _extract_chunk_literals(text):
                     like = f"%{retrieval.escape_like(literal)}%"
                     total_matches = conn.execute(
@@ -120,7 +119,7 @@ def cross_layer_literal_links(
                         (source_layer, like, like, limit_per_literal),
                     ).fetchall()
                     if matches:
-                        links.setdefault(source_key, []).append((literal, matches))
+                        links.setdefault((file_path, name), []).append((literal, matches))
     return links
 
 
@@ -233,17 +232,24 @@ def _indent_snippet(text: str) -> str:
     return rendered
 
 
-def format_results(query: str, result: dict) -> str:
+def _display_path(file_path: str, project_root: Path) -> str:
+    path = Path(file_path)
+    if path.is_relative_to(project_root):
+        path = path.relative_to(project_root)
+    return path.as_posix()
+
+
+def format_results(query: str, result: dict, project_root: Path) -> str:
     lines = [f"=== literal matches for {query!r} ==="]
     if not result["literal"]:
         lines.append("  (none)")
     for file_path, start, end, node_type, name, layer, token, rank in result["literal"]:
-        lines.append(f"  [{layer}] [{node_type}] {name}  ({Path(file_path).name}:{start}, ends {end})  matched {token!r}")
+        lines.append(f"  [{layer}] [{node_type}] {name}  ({_display_path(file_path, project_root)}:{start}, ends {end})  matched {token!r}")
 
     if result.get("json_literal"):
         lines.append("\n=== literal matches in translations (ru.json) ===")
         for file_path, key_path, value in result["json_literal"]:
-            lines.append(f"  {key_path} = {value!r}  ({Path(file_path).name})")
+            lines.append(f"  {key_path} = {value!r}  ({_display_path(file_path, project_root)})")
 
     lines.append("\n=== per-layer vector search ===")
     for layer, module_buckets in result["by_layer"].items():
@@ -259,24 +265,24 @@ def format_results(query: str, result: dict) -> str:
                 # terminal linkifies the former into a clickable file/line reference but not
                 # a range (observed directly: a paired file:267 became a link, file:243-551
                 # didn't).
-                lines.append(f"    {dist:.4f}  [{node_type}] {name}  ({Path(file_path).name}:{start}, ends {end})")
+                lines.append(f"    {dist:.4f}  [{node_type}] {name}  ({_display_path(file_path, project_root)}:{start}, ends {end})")
                 lines.append(_indent_snippet(text))
 
     if result["expanded_via_imports"]:
         lines.append("\n=== expanded via imports ===")
         for source_file, entries in result["expanded_via_imports"].items():
-            lines.append(f"{Path(source_file).name}:")
+            lines.append(f"{_display_path(source_file, project_root)}:")
             for module, target_file, start, end, node_type, name, layer in entries:
-                lines.append(f"  -> {module}  =>  [{layer}] [{node_type}] {name}  ({Path(target_file).name})")
+                lines.append(f"  -> {module}  =>  [{layer}] [{node_type}] {name}  ({_display_path(target_file, project_root)}:{start})")
 
     if result.get("cross_layer_literal_links"):
         lines.append("\n=== cross-layer links via shared literal strings ===")
-        for source_key, literal_matches in result["cross_layer_literal_links"].items():
-            lines.append(f"{source_key}:")
+        for (source_file, source_name), literal_matches in result["cross_layer_literal_links"].items():
+            lines.append(f"{_display_path(source_file, project_root)}::{source_name}:")
             for literal, matches in literal_matches:
                 for file_path, start, end, node_type, name, layer in matches:
                     lines.append(f"  {literal!r} also in [{layer}] [{node_type}] {name}  "
-                                 f"({Path(file_path).name}:{start}, ends {end})")
+                                 f"({_display_path(file_path, project_root)}:{start}, ends {end})")
 
     return "\n".join(lines)
 
@@ -297,7 +303,7 @@ def main() -> None:
 
     conn = db_schema.open_db(db_path, model_name, project_root)
     result = search_hybrid(conn, query, project_root, model_name=model_name)
-    print(format_results(query, result))
+    print(format_results(query, result, project_root))
 
 
 if __name__ == "__main__":

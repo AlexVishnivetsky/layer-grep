@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import db_schema
@@ -134,8 +136,8 @@ def test_cross_layer_literal_links_finds_shared_literal_in_other_layer(conn):
     by_layer = {"frontend": {"app": [("frontend/status.jsx", 1, 1, "function", "saveStatus", 0.1,
                                        "fetch('update_task_status')")]}}
     links = search.cross_layer_literal_links(conn, by_layer)
-    assert "status.jsx::saveStatus" in links
-    literal, matches = links["status.jsx::saveStatus"][0]
+    assert ("frontend/status.jsx", "saveStatus") in links
+    literal, matches = links["frontend/status.jsx", "saveStatus"][0]
     assert literal == "update_task_status"
     assert matches[0][4] == "UpdateTaskStatus"
 
@@ -165,7 +167,7 @@ def test_cross_layer_literal_links_does_not_link_within_same_layer(conn):
 def test_format_results_no_literal_matches_shows_none():
     result = {"literal": [], "json_literal": [], "by_layer": {}, "expanded_via_imports": {},
               "cross_layer_literal_links": {}}
-    out = search.format_results("some query", result)
+    out = search.format_results("some query", result, Path("/proj"))
     assert "(none)" in out
 
 
@@ -177,7 +179,7 @@ def test_format_results_renders_layer_module_grouping():
         "expanded_via_imports": {},
         "cross_layer_literal_links": {},
     }
-    out = search.format_results("q", result)
+    out = search.format_results("q", result, Path("/proj"))
     assert "--- backend/api ---" in out
     assert "[module: webapp]" in out
     assert "0.1234" in out
@@ -190,9 +192,51 @@ def test_format_results_uses_clickable_single_number_line_format():
         "by_layer": {"x": {"m": [("a.py", 10, 20, "function", "foo", 0.5, "text")]}},
         "expanded_via_imports": {}, "cross_layer_literal_links": {},
     }
-    out = search.format_results("q", result)
+    out = search.format_results("q", result, Path("/proj"))
     assert "a.py:10, ends 20" in out
     assert "a.py:10-20" not in out
+
+
+def test_format_results_shows_project_relative_path_in_every_section(tmp_path):
+    def path(name):
+        return str(tmp_path / "app" / name)
+
+    result = {
+        "literal": [(path("literal.py"), 1, 2, "function", "f", "x", "f", 0)],
+        "json_literal": [(path("ru.json"), "key", "value")],
+        "by_layer": {"x": {"m": [(path("vector.py"), 3, 4, "function", "f", 0.5, "text")]}},
+        "expanded_via_imports": {path("source.py"): [("mod", path("target.py"), 5, 6, "class", "C", "x")]},
+        "cross_layer_literal_links": {
+            (path("linker.py"), "f"): [("route", [(path("linked.py"), 7, 8, "function", "g", "y")])],
+        },
+    }
+    out = search.format_results("q", result, tmp_path)
+    for expected in ("app/literal.py:1", "app/ru.json", "app/vector.py:3", "app/source.py:",
+                     "app/target.py:5", "app/linker.py::f", "app/linked.py:7"):
+        assert expected in out
+    assert tmp_path.as_posix() not in out
+
+
+def test_format_results_shows_absolute_path_outside_project_root(tmp_path):
+    outside = tmp_path / "sibling" / "a.py"
+    result = {
+        "literal": [(str(outside), 1, 2, "function", "f", "x", "f", 0)], "json_literal": [],
+        "by_layer": {}, "expanded_via_imports": {}, "cross_layer_literal_links": {},
+    }
+    assert f"({outside.as_posix()}:1, ends 2)" in search.format_results("q", result, tmp_path / "proj")
+
+
+def test_cross_layer_literal_links_keeps_same_named_files_apart(conn):
+    _seed_chunk(conn, "backend/a.py", "first", "x = 'marker_one'", "backend/api")
+    _seed_chunk(conn, "backend/b.py", "second", "x = 'marker_two'", "backend/api")
+    conn.commit()
+
+    by_layer = {"frontend": {"app": [
+        ("web/one/index.js", 1, 1, "function", "init", 0.1, "go('marker_one')"),
+        ("web/two/index.js", 1, 1, "function", "init", 0.1, "go('marker_two')"),
+    ]}}
+    links = search.cross_layer_literal_links(conn, by_layer)
+    assert set(links) == {("web/one/index.js", "init"), ("web/two/index.js", "init")}
 
 
 @pytest.mark.slow
@@ -215,5 +259,5 @@ def test_search_hybrid_full_pipeline(tmp_path, write_file):
     assert len(result["literal"]) == 1
     assert result["literal"][0][4] == "update_task_status"
 
-    formatted = search.format_results("update_task_status", result)
-    assert "update_task_status" in formatted
+    formatted = search.format_results("update_task_status", result, tmp_path)
+    assert "(webapp/api/handlers.py:1, ends 3)" in formatted

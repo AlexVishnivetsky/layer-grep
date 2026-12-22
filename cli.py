@@ -164,7 +164,7 @@ def _run_search(argv: list[str]) -> None:
     _warn_if_stale(conn)
     result = search.search_hybrid(conn, args.query, project_root, model_name=model_name, k_per_layer=args.k,
                                    expand_imports=not args.no_expand)
-    print(search.format_results(args.query, result))
+    print(search.format_results(args.query, result, project_root))
 
 
 def main() -> None:

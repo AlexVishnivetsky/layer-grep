@@ -191,7 +191,7 @@ def layergrep(query: str) -> str:
     try:
         conn = _connect()
         result = search.search_hybrid(conn, query, PROJECT_ROOT, model_name=MODEL_NAME)
-        formatted = search.format_results(query, result)
+        formatted = search.format_results(query, result, PROJECT_ROOT)
     except model_config.ModelNotCachedError:
         # Returned as a normal result, not raised: this is routine first-run guidance (see
         # install_model below), not a bug - a raised exception would surface to the calling
