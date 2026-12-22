@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -14,9 +15,12 @@ import model_config
 # instance, used throughout index_project/_embed_and_store_chunks/etc.) would otherwise
 # shadow the module name within the same scope
 import project_config as pconfig
+import secrets_filter
 from chunker import EXTENSION_LANGS, Chunk, chunk_file
 from db_schema import open_db
 from imports import IMPORT_GRAPH_EXTENSIONS, extract_imports
+
+logger = logging.getLogger("layergrep.indexer")
 
 # Universal vendored/build directory names - true across ~any JS/Python/Rust project, not
 # tied to one repo's layout. Project-specific additions (e.g. a vendored "plugins" dir that
@@ -128,31 +132,45 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
 
     all_chunks: list[Chunk] = []
     parse_errors: list[str] = []
-    for path in tqdm(to_chunk, desc="chunking", unit="file"):
-        key = str(path)
-        _delete_file_chunks(conn, key)
-        try:
-            file_chunks = chunk_file(path)
-        except Exception as e:  # noqa: BLE001 - one bad file shouldn't abort the whole
-            # index run; a narrower type isn't practical since tree-sitter parsing can fail
-            # in several unrelated ways. Recorded in parse_errors, not silently dropped.
-            parse_errors.append(f"{path}: {e!r}")
-            continue
-        all_chunks.extend(file_chunks)
+    secrets_skipped: list[str] = []
+    with secrets_filter.secret_scan_session():
+        for path in tqdm(to_chunk, desc="chunking", unit="file"):
+            key = str(path)
+            _delete_file_chunks(conn, key)
 
-        conn.execute("DELETE FROM imports WHERE source_file = ?", (key,))
-        if path.suffix.lower() in IMPORT_GRAPH_EXTENSIONS:
-            for edge in extract_imports(path, project_root):
-                conn.execute(
-                    "INSERT INTO imports (source_file, target_file, module) VALUES (?, ?, ?)",
-                    (key, str(edge.target), edge.module),
-                )
+            secret_type = secrets_filter.detected_secret_type(path)
+            if secret_type is not None:
+                # Deliberately no `files` row written - same mechanism that already makes a
+                # genuinely-new file "changed" makes this one "changed" again on every future
+                # run too (its hash is never recorded as known), so it's automatically
+                # re-scanned - and re-indexed, with no extra state - the moment the secret is
+                # removed, without needing a separate "previously flagged" table.
+                secrets_skipped.append(f"{path}: {secret_type}")
+                logger.warning(f"index_project: skipping {path} entirely - detected {secret_type}")
+                continue
 
-        conn.execute(
-            "INSERT INTO files (path, content_hash) VALUES (?, ?) "
-            "ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
-            (key, new_hashes[key]),
-        )
+            try:
+                file_chunks = chunk_file(path)
+            except Exception as e:  # noqa: BLE001 - one bad file shouldn't abort the whole
+                # index run; a narrower type isn't practical since tree-sitter parsing can fail
+                # in several unrelated ways. Recorded in parse_errors, not silently dropped.
+                parse_errors.append(f"{path}: {e!r}")
+                continue
+            all_chunks.extend(file_chunks)
+
+            conn.execute("DELETE FROM imports WHERE source_file = ?", (key,))
+            if path.suffix.lower() in IMPORT_GRAPH_EXTENSIONS:
+                for edge in extract_imports(path, project_root):
+                    conn.execute(
+                        "INSERT INTO imports (source_file, target_file, module) VALUES (?, ?, ?)",
+                        (key, str(edge.target), edge.module),
+                    )
+
+            conn.execute(
+                "INSERT INTO files (path, content_hash) VALUES (?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
+                (key, new_hashes[key]),
+            )
 
     _embed_and_store_chunks(conn, all_chunks, model_name, project_root)
     conn.commit()
@@ -161,6 +179,7 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
         "unchanged_files": unchanged,
         "deleted_files": len(deleted_paths),
         "new_chunks": len(all_chunks),
+        "secrets_skipped": secrets_skipped,
         "parse_errors": parse_errors,
     }
 
@@ -205,14 +224,29 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
     try:
         current_hash = file_hash(path)
     except OSError:
-        return {"changed": False, "new_entries": 0, "new_chunks": 0}
+        return {
+            "changed": False, "new_entries": 0, "new_chunks": 0,
+            "secret_skipped": None,  # nosec B105 - not a secret value, just "none detected"
+        }
 
     known_hash = conn.execute("SELECT content_hash FROM files WHERE path = ?", (key,)).fetchone()
     if not force and known_hash is not None and known_hash[0] == current_hash:
-        return {"changed": False, "new_entries": 0, "new_chunks": 0}
+        return {
+            "changed": False, "new_entries": 0, "new_chunks": 0,
+            "secret_skipped": None,  # nosec B105 - not a secret value, just "none detected"
+        }
 
     _delete_file_chunks(conn, key)
     conn.execute("DELETE FROM json_entries WHERE file_path = ?", (key,))
+
+    with secrets_filter.secret_scan_session():
+        secret_type = secrets_filter.detected_secret_type(path)
+    if secret_type is not None:
+        # No `files` row written, same reasoning as index_project()'s loop - re-checked
+        # (and re-indexed) automatically next run once the secret is gone, no extra state.
+        conn.commit()
+        logger.warning(f"index_json_translations: skipping {path} entirely - detected {secret_type}")
+        return {"changed": False, "new_entries": 0, "new_chunks": 0, "secret_skipped": secret_type}
 
     entries = json_index.literal_entries(path)
     conn.executemany(
@@ -229,7 +263,10 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
         (key, current_hash),
     )
     conn.commit()
-    return {"changed": True, "new_entries": len(entries), "new_chunks": len(chunks)}
+    return {
+        "changed": True, "new_entries": len(entries), "new_chunks": len(chunks),
+        "secret_skipped": None,  # nosec B105 - not a secret value, just "none detected"
+    }
 
 
 def default_db_path(root: Path, model_name: str, data_dir: str | None = None) -> Path:

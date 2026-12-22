@@ -233,6 +233,9 @@ def index_codebase(force: bool = False) -> str:
         ]
         if stats["parse_errors"]:
             lines.append(f"parse errors: {len(stats['parse_errors'])} (first: {stats['parse_errors'][0]})")
+        if stats["secrets_skipped"]:
+            lines.append(f"secrets detected - skipped entirely: {len(stats['secrets_skipped'])} "
+                          f"(first: {stats['secrets_skipped'][0]})")
 
         for rel_path in PROJECT_CONFIG.translations_files:
             translations_file = PROJECT_ROOT / rel_path
@@ -241,6 +244,8 @@ def index_codebase(force: bool = False) -> str:
                                                                model_name=MODEL_NAME, force=force)
                 lines.append(f"{rel_path}: changed={json_stats['changed']} "
                               f"entries={json_stats['new_entries']} chunks={json_stats['new_chunks']}")
+                if json_stats["secret_skipped"]:
+                    lines.append(f"  {rel_path}: secret detected - skipped entirely: {json_stats['secret_skipped']}")
     except model_config.ModelNotCachedError:
         # index_project() writes files/imports rows for the changed set *before* the embed
         # step that actually needs the model (see indexer.py), all in the same uncommitted

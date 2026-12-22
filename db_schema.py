@@ -15,6 +15,7 @@ import project_config as pconfig
 from chunker import CHUNKER_VERSION
 from imports import IMPORT_VERSION_GROUPS, IMPORTS_VERSIONS
 from json_index import JSON_INDEX_VERSION
+from secrets_filter import SECRETS_VERSION
 
 logger = logging.getLogger("layergrep.db_schema")
 
@@ -314,6 +315,14 @@ def open_db(db_path: Path, model_name: str, project_root: Path) -> sqlite3.Conne
     # source files - track the chunker version separately and force a full reindex on mismatch
     if _apply_version_migration(conn, "chunker_version", CHUNKER_VERSION, _wipe_for_chunker_version):
         stale_scopes.append("chunker")
+
+    # Same wipe-and-reprocess machinery, tracked under its own meta key so a future bump to
+    # one doesn't force the other to reprocess too - a secret already sitting in an
+    # already-indexed project (indexed before secrets_filter.py existed, or under an older
+    # ruleset) needs exactly the same "wipe files, let index_project() see everything as
+    # new again" treatment as a chunker logic change, so the wipe callback is reused as-is.
+    if _apply_version_migration(conn, "secrets_version", SECRETS_VERSION, _wipe_for_chunker_version):
+        stale_scopes.append("secrets")
 
     if stale_scopes:
         logger.warning(f"open_db: layergrep code changed since this project was last indexed "
