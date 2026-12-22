@@ -53,7 +53,7 @@ layergrep-mcp-server = "mcp_server:main"
 py-modules = [
     "calibration", "chunker", "cli", "db_schema", "embed_check", "graph_analytics",
     "imports", "indexer", "init_wizard", "json_index", "mcp_server", "model_config",
-    "project_config", "retrieval", "search",
+    "project_config", "retrieval", "search", "secrets_filter",
 ]
 
 # sqlite_vec ships no py.typed marker and no third-party stub package exists (unlike tqdm,
