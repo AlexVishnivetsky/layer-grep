@@ -89,10 +89,10 @@ def test_index_codebase_reports_missing_model_and_rolls_back(tmp_path, write_fil
 
     # Verify the rollback actually happened, not just that a friendly message was returned:
     # index_project() writes to `files` *before* the embed step that needs the model (see
-    # indexer.py), all in one transaction on the server's long-lived connection - without an
-    # explicit rollback, handlers.py's new hash would be left committed with zero chunks ever
+    # indexer.py), all in one transaction on the server's long-lived connection - without a
+    # rollback, handlers.py's new hash would be left committed with zero chunks ever
     # created for it, and a later successful index_codebase would wrongly treat it as
-    # "unchanged" and skip it forever (see mcp_server.py's index_codebase for the full story).
+    # "unchanged" and skip it forever (see indexer._atomic).
     from db_schema import open_db
     from indexer import default_db_path
 

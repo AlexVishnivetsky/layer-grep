@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import sqlite3
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
+from typing import Concatenate
 
 import sqlite_vec
 from tqdm import tqdm
@@ -82,11 +85,33 @@ def file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _atomic[**P, R](
+    fn: Callable[Concatenate[sqlite3.Connection, P], R],
+) -> Callable[Concatenate[sqlite3.Connection, P], R]:
+    """Commits on success, rolls back on any exception. `files` hashes are written before the
+    embedding step, so on a connection that outlives the failure (mcp_server.py) a leftover
+    open transaction would make the next run see those files as unchanged and commit their
+    hashes with no chunks behind them."""
+    @wraps(fn)
+    def wrapper(conn: sqlite3.Connection, *args: P.args, **kwargs: P.kwargs) -> R:
+        with conn:
+            return fn(conn, *args, **kwargs)
+    return wrapper
+
+
 def _delete_file_chunks(conn: sqlite3.Connection, file_path: str) -> None:
     ids = [row[0] for row in conn.execute("SELECT id FROM chunks WHERE file_path = ?", (file_path,))]
     if ids:
         conn.executemany("DELETE FROM chunk_vectors WHERE chunk_id = ?", [(i,) for i in ids])
         conn.execute("DELETE FROM chunks WHERE file_path = ?", (file_path,))
+
+
+def _forget_file(conn: sqlite3.Connection, file_path: str) -> None:
+    """Drops everything known about a file, including its content hash: a file that is then
+    skipped must look new on the next run even if it goes back to its last-indexed content."""
+    _delete_file_chunks(conn, file_path)
+    conn.execute("DELETE FROM imports WHERE source_file = ?", (file_path,))
+    conn.execute("DELETE FROM files WHERE path = ?", (file_path,))
 
 
 def _is_secrets_allowlisted(path: Path, project_root: Path, allowlist: frozenset[str]) -> bool:
@@ -102,6 +127,7 @@ def _is_secrets_allowlisted(path: Path, project_root: Path, allowlist: frozenset
     return rel in allowlist
 
 
+@_atomic
 def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None = None,
                    project_root: Path | None = None, force: bool = False) -> dict:
     model_name = model_name or model_config.MODEL_NAME
@@ -139,9 +165,7 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
         if p not in seen_paths and Path(p).suffix.lower() in SUPPORTED_EXTENSIONS
     ]
     for p in deleted_paths:
-        _delete_file_chunks(conn, p)
-        conn.execute("DELETE FROM imports WHERE source_file = ?", (p,))
-        conn.execute("DELETE FROM files WHERE path = ?", (p,))
+        _forget_file(conn, p)
 
     all_chunks: list[Chunk] = []
     parse_errors: list[str] = []
@@ -149,7 +173,7 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
     with secrets_filter.secret_scan_session():
         for path in tqdm(to_chunk, desc="chunking", unit="file"):
             key = str(path)
-            _delete_file_chunks(conn, key)
+            _forget_file(conn, key)
 
             secret_type = (
                 None if _is_secrets_allowlisted(path, project_root, project_config.secrets_allowlist)
@@ -174,22 +198,22 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
                 continue
             all_chunks.extend(file_chunks)
 
-            conn.execute("DELETE FROM imports WHERE source_file = ?", (key,))
             if path.suffix.lower() in IMPORT_GRAPH_EXTENSIONS:
-                for edge in extract_imports(path, project_root):
+                try:
+                    edges = extract_imports(path, project_root)
+                except Exception as e:  # noqa: BLE001 - same reasoning as chunk_file above;
+                    # the file's chunks are still good, only its import edges are missing
+                    parse_errors.append(f"{path}: imports: {e!r}")
+                    edges = []
+                for edge in edges:
                     conn.execute(
                         "INSERT INTO imports (source_file, target_file, module) VALUES (?, ?, ?)",
                         (key, str(edge.target), edge.module),
                     )
 
-            conn.execute(
-                "INSERT INTO files (path, content_hash) VALUES (?, ?) "
-                "ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
-                (key, new_hashes[key]),
-            )
+            conn.execute("INSERT INTO files (path, content_hash) VALUES (?, ?)", (key, new_hashes[key]))
 
     _embed_and_store_chunks(conn, all_chunks, model_name, project_root)
-    conn.commit()
     return {
         "changed_files": len(to_chunk),
         "unchanged_files": unchanged,
@@ -227,6 +251,7 @@ def _embed_and_store_chunks(conn: sqlite3.Connection, chunks: list[Chunk], model
         )
 
 
+@_atomic
 def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: Path,
                              model_name: str | None = None, force: bool = False) -> dict:
     """Which file(s) to call this on is project_config.translations_files - this function
@@ -252,7 +277,7 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
             "secret_skipped": None,  # nosec B105 - not a secret value, just "none detected"
         }
 
-    _delete_file_chunks(conn, key)
+    _forget_file(conn, key)
     conn.execute("DELETE FROM json_entries WHERE file_path = ?", (key,))
 
     project_config = pconfig.load_project_config(project_root)
@@ -264,7 +289,6 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
     if secret_type is not None:
         # No `files` row written, same reasoning as index_project()'s loop - re-checked
         # (and re-indexed) automatically next run once the secret is gone, no extra state.
-        conn.commit()
         logger.warning(f"index_json_translations: skipping {path} entirely - detected {secret_type}")
         return {"changed": False, "new_entries": 0, "new_chunks": 0, "secret_skipped": secret_type}
 
@@ -277,12 +301,7 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
     chunks = json_index.adaptive_chunks(path)
     _embed_and_store_chunks(conn, chunks, model_name, project_root)
 
-    conn.execute(
-        "INSERT INTO files (path, content_hash) VALUES (?, ?) "
-        "ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
-        (key, current_hash),
-    )
-    conn.commit()
+    conn.execute("INSERT INTO files (path, content_hash) VALUES (?, ?)", (key, current_hash))
     return {
         "changed": True, "new_entries": len(entries), "new_chunks": len(chunks),
         "secret_skipped": None,  # nosec B105 - not a secret value, just "none detected"
