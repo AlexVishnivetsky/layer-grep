@@ -219,11 +219,18 @@ def index_codebase(force: bool = False) -> str:
     since last time (by hash). force=True forces a full reindex, ignoring the
     hash cache (needed e.g. after a chunker logic change).
     layergrep never reindexes on its own - call this explicitly after code changes.
+    Also picks up edits to .layergrep.json (except data_dir, which needs a server restart).
     """
+    global PROJECT_CONFIG
     logger.info(f"index_codebase start force={force}")
     t0 = time.monotonic()
     conn = _connect()
     try:
+        project_config = pconfig.reload_project_config(PROJECT_ROOT)
+        if project_config != PROJECT_CONFIG:
+            db_schema.reclassify_chunks(conn, PROJECT_ROOT)
+            PROJECT_CONFIG = project_config
+
         stats = indexer.index_project(conn, INDEX_ROOT, model_name=MODEL_NAME,
                                        project_root=PROJECT_ROOT, force=force)
 
@@ -237,7 +244,7 @@ def index_codebase(force: bool = False) -> str:
             lines.append(f"secrets detected - skipped entirely: {len(stats['secrets_skipped'])} "
                           f"(first: {stats['secrets_skipped'][0]})")
 
-        for rel_path in PROJECT_CONFIG.translations_files:
+        for rel_path in project_config.translations_files:
             translations_file = PROJECT_ROOT / rel_path
             if translations_file.is_file():
                 json_stats = indexer.index_json_translations(conn, translations_file, PROJECT_ROOT,

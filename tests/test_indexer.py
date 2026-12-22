@@ -52,6 +52,20 @@ def test_iter_source_files_forced_add_overrides_builtin_exclusion(tmp_path, writ
     assert found == {"a.py", "b.py"}
 
 
+def test_iter_source_files_ignores_folder_names_above_the_root(tmp_path, write_file):
+    root = tmp_path / "build" / "proj"
+    write_file(root, "a.py", "def a(): pass\n")
+    write_file(root, "build/b.py", "def b(): pass\n")
+    assert [p.name for p in indexer.iter_source_files(root)] == ["a.py"]
+
+
+def test_iter_source_files_subtree_applies_project_relative_exclusions(tmp_path, write_file):
+    write_file(tmp_path, "app/vendor/a.py", "def a(): pass\n")
+    write_file(tmp_path, "app/b.py", "def b(): pass\n")
+    found = indexer.iter_source_files(tmp_path / "app", frozenset({"app/vendor"}), project_root=tmp_path)
+    assert [p.name for p in found] == ["b.py"]
+
+
 def test_iter_source_files_excludes_minified_js(tmp_path, write_file):
     write_file(tmp_path, "lib.min.js", "function x(){}\n")
     write_file(tmp_path, "lib.js", "function y(){}\n")
@@ -219,6 +233,20 @@ def test_import_extraction_failure_keeps_chunks_and_the_rest_of_the_run(tmp_path
     assert "bad.py" in stats["parse_errors"][0]
     assert _chunk_names(conn) == {"bad", "good"}
     assert conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 1
+
+
+def test_indexing_a_subtree_keeps_the_rest_of_the_index(tmp_path, write_file, conn):
+    write_file(tmp_path, "one/kept.py", "def kept():\n    pass\n")
+    gone = write_file(tmp_path, "one/gone.py", "def gone():\n    pass\n")
+    gone_in_subtree = write_file(tmp_path, "two/old.py", "def old():\n    pass\n")
+    indexer.index_project(conn, tmp_path)
+
+    gone.unlink()
+    gone_in_subtree.unlink()
+    write_file(tmp_path, "two/new.py", "def new():\n    pass\n")
+    stats = indexer.index_project(conn, tmp_path / "two", project_root=tmp_path)
+    assert stats["deleted_files"] == 2
+    assert _chunk_names(conn) == {"kept", "new"}
 
 
 @pytest.mark.slow

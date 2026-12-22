@@ -98,6 +98,7 @@ layergrep install-model
 
 # 3. Build the index (incremental — safe to re-run after code changes)
 layergrep index --root /path/to/project
+layergrep index backend --root /path/to/project   # only this subdirectory, the rest of the index is kept
 
 # 4. Search
 layergrep "handler that updates user status" --root /path/to/project
@@ -137,7 +138,8 @@ model). Three tools are exposed:
 - **`layergrep(query)`** — the search itself, returns markdown grouped by
   layer/module.
 - **`index_codebase(force=False)`** — incremental (re)index; call after code
-  changes.
+  changes. Also applies edits to `.layergrep.json`; only a changed `data_dir`
+  and the layer list in the tool's own description need a server restart.
 - **`install_model()`** — one-time model download if the server reports it
   isn't cached yet (it won't crash on a fresh machine — it tells you to call
   this instead).
@@ -179,7 +181,7 @@ been configured yet — never silently reuses another project's layer rules.
 | `layers` | `[]` | `(name, dirs, files)` rules, checked in order — first match wins |
 | `default_layer` | `"backend/other"` | catch-all for anything no rule matches |
 | `translations.files` | `[]` | JSON files to index for literal + semantic translation search |
-| `extra_excluded_dirs` | `[]` | extra vendored/generated dirs to skip (bare name, or `a/b` path prefix) |
+| `extra_excluded_dirs` | `[]` | extra vendored/generated dirs to skip (bare name, or `a/b` path prefix relative to the project root) |
 | `forced_add` | `[]` | un-excludes a bare dir name from the built-in skip list (e.g. `.venv`, `target`) — for when this project has its own first-party dir that happens to share that name |
 | `module_depth` | `1` | how many leading path components form a "module" — raise for monorepos where packages are nested (e.g. `packages/service-a/...`) |
 | `modules` | `[]` | `(name, dirs, files)` rules, checked before module_depth — for a business entity that crosses a directory boundary depth alone can't express (e.g. a frontend/backend split where the same feature has one file on each side) |
