@@ -35,7 +35,8 @@ USAGE = 'usage: layergrep index [subdir] [--root PATH] [--model NAME]\n' \
 def _run_index(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="layergrep index")
     parser.add_argument("subdir", nargs="?", default=None,
-                         help="subtree of --root to walk/chunk/embed (default: all of --root)")
+                         help="subtree of --root to (re)index; the rest of an existing index is kept "
+                              "(default: all of --root)")
     parser.add_argument("--root", default=".",
                          help="project root: where .layergrep/ lives and the base import "
                               "graph resolution uses (default: current directory)")
@@ -44,6 +45,8 @@ def _run_index(argv: list[str]) -> None:
 
     project_root = Path(args.root).resolve()
     index_root = (project_root / args.subdir) if args.subdir else project_root
+    if not index_root.is_dir():
+        parser.error(f"no such directory: {index_root}")
     model_name = args.model or model_config.MODEL_NAME
     project_config = pconfig.load_project_config(project_root)
 
@@ -72,6 +75,9 @@ def _run_index(argv: list[str]) -> None:
             if json_stats["secret_skipped"]:
                 print(f"  secret detected - skipped entirely: {json_stats['secret_skipped']}")
 
+    if args.subdir and db_schema.get_pending_reindex_notice(conn) is not None:
+        print("note: this index was reset by a layergrep upgrade and only the given subdirectory "
+              "was rebuilt - run `layergrep index` to rebuild the rest", file=sys.stderr)
     # A real reindex just ran - whatever version-triggered wipe open_db() may have flagged
     # is addressed now, regardless of how it got flagged.
     db_schema.clear_pending_reindex_notice(conn)

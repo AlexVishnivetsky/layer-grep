@@ -51,6 +51,13 @@ def test_search_without_index_fails_clearly(tmp_path):
     assert "run `layergrep index` first" in result.stderr
 
 
+def test_index_missing_subdir_fails_clearly(tmp_path):
+    result = run_cli("index", "typo", "--root", str(tmp_path))
+    assert result.returncode != 0
+    assert "no such directory" in result.stderr
+    assert not (tmp_path / ".layergrep").exists()
+
+
 @pytest.mark.slow
 def test_index_then_search_round_trip(tmp_path, write_file):
     write_file(tmp_path, "webapp/api/handlers.py",

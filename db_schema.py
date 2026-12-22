@@ -134,6 +134,59 @@ def clear_pending_reindex_notice(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def reclassify_chunks(conn: sqlite3.Connection, project_root: Path) -> None:
+    """Recomputes every indexed chunk's layer and module from the current project config.
+    Both are pure functions of the file path and the config, so this makes an edited
+    .layergrep.json take effect without a reindex. Cheap (grouped by distinct path, not
+    per-chunk): runs on every open_db(), and in mcp_server.py after a config reload."""
+    project_config = pconfig.load_project_config(project_root)
+    distinct_paths = [row[0] for row in conn.execute("SELECT DISTINCT file_path FROM chunks")]
+    distinct_modules: set[str] = set()
+    for file_path in distinct_paths:
+        module = pconfig.classify_module(
+            Path(file_path), project_root, project_config.module_depth, project_config.module_rules,
+        )
+        distinct_modules.add(module)
+        conn.execute(
+            "UPDATE chunks SET layer = ?, module = ? WHERE file_path = ?",
+            (pconfig.classify_layer(Path(file_path), project_root, project_config), module, file_path),
+        )
+    if distinct_paths and len(distinct_modules) <= 1:
+        # Mirrors the "layer rules didn't match" warning below, one dimension over: every
+        # indexed file collapsed to the same module value (or none), so search_by_layers'
+        # per-module grouping (see retrieval.py) has nothing to actually group by - degrades
+        # silently to "one bucket per layer" rather than failing, but worth flagging since a
+        # monorepo whose packages sit deeper than module_depth accounts for is an easy miss.
+        logger.warning(
+            f"reclassify_chunks: module dimension isn't discriminating - all {len(distinct_paths)} indexed "
+            f"files classified as module {next(iter(distinct_modules), '')!r} at "
+            f"module_depth={project_config.module_depth} ({project_config.source}). If this is a "
+            f"monorepo/workspace layout with packages nested deeper than the project root, try "
+            f"raising \"module_depth\" in .layergrep.json."
+        )
+    if not project_config.layer_rules:
+        logger.info(f"reclassify_chunks: project_config has no layer rules ({project_config.source}) - "
+                    f"every chunk will fall through to default_layer={project_config.default_layer!r}")
+    elif distinct_paths:
+        # Rules exist but never matched anything real for this project - e.g. a
+        # .layergrep.json copy-pasted from a different repo whose directory names don't
+        # exist here. Not fatal (default_layer degradation is still a valid, honest result),
+        # but worth flagging since it's easy to miss silently.
+        non_default = conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE layer != ?", (project_config.default_layer,)
+        ).fetchone()[0]
+        if non_default == 0:
+            logger.warning(
+                f"reclassify_chunks: {len(project_config.layer_rules)} layer rule(s) configured "
+                f"({project_config.source}) but NONE matched any of {len(distinct_paths)} indexed "
+                f"files - every chunk fell through to default_layer={project_config.default_layer!r}. "
+                f"Check that the configured dirs/files actually exist under this project root."
+            )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_layer ON chunks(layer)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_module ON chunks(module)")
+    conn.commit()
+
+
 def open_db(db_path: Path, model_name: str, project_root: Path) -> sqlite3.Connection:
     # check_same_thread=False: mcp_server.py holds one connection open for the lifetime of
     # the process (see its module-level _CONN) rather than reopening per call - defensive
@@ -190,59 +243,7 @@ def open_db(db_path: Path, model_name: str, project_root: Path) -> sqlite3.Conne
     if "module" not in existing_columns:
         conn.execute("ALTER TABLE chunks ADD COLUMN module TEXT NOT NULL DEFAULT ''")
 
-    # Both are pure functions of file_path (+ project_root for module, + the project config
-    # for layer) - recomputed for every distinct file_path on every open_db() call, not just
-    # once as a one-time migration. Cheap (grouped by distinct path, not per-chunk) and, now
-    # that open_db() is only called once per process lifetime (persistent connection - see
-    # mcp_server.py), this only costs at server startup, never per search. This also means
-    # editing .layergrep.json's layer rules takes effect on next server restart without
-    # needing a full force-reindex.
-    project_config = pconfig.load_project_config(project_root)
-    distinct_paths = [row[0] for row in conn.execute("SELECT DISTINCT file_path FROM chunks")]
-    distinct_modules: set[str] = set()
-    for file_path in distinct_paths:
-        module = pconfig.classify_module(
-            Path(file_path), project_root, project_config.module_depth, project_config.module_rules,
-        )
-        distinct_modules.add(module)
-        conn.execute(
-            "UPDATE chunks SET layer = ?, module = ? WHERE file_path = ?",
-            (pconfig.classify_layer(Path(file_path), project_config), module, file_path),
-        )
-    if distinct_paths and len(distinct_modules) <= 1:
-        # Mirrors the "layer rules didn't match" warning below, one dimension over: every
-        # indexed file collapsed to the same module value (or none), so search_by_layers'
-        # per-module grouping (see retrieval.py) has nothing to actually group by - degrades
-        # silently to "one bucket per layer" rather than failing, but worth flagging since a
-        # monorepo whose packages sit deeper than module_depth accounts for is an easy miss.
-        logger.warning(
-            f"open_db: module dimension isn't discriminating - all {len(distinct_paths)} indexed "
-            f"files classified as module {next(iter(distinct_modules), '')!r} at "
-            f"module_depth={project_config.module_depth} ({project_config.source}). If this is a "
-            f"monorepo/workspace layout with packages nested deeper than the project root, try "
-            f"raising \"module_depth\" in .layergrep.json."
-        )
-    if not project_config.layer_rules:
-        logger.info(f"open_db: project_config has no layer rules ({project_config.source}) - "
-                    f"every chunk will fall through to default_layer={project_config.default_layer!r}")
-    elif distinct_paths:
-        # Rules exist but never matched anything real for this project - e.g. a
-        # .layergrep.json copy-pasted from a different repo whose directory names don't
-        # exist here. Not fatal (default_layer degradation is still a valid, honest result),
-        # but worth flagging since it's easy to miss silently.
-        non_default = conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE layer != ?", (project_config.default_layer,)
-        ).fetchone()[0]
-        if non_default == 0:
-            logger.warning(
-                f"open_db: {len(project_config.layer_rules)} layer rule(s) configured "
-                f"({project_config.source}) but NONE matched any of {len(distinct_paths)} indexed "
-                f"files - every chunk fell through to default_layer={project_config.default_layer!r}. "
-                f"Check that the configured dirs/files actually exist under this project root."
-            )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_layer ON chunks(layer)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_module ON chunks(module)")
-    conn.commit()
+    reclassify_chunks(conn, project_root)
 
     # import graph (Python only for now) - "file -> what it imports", resolved to real
     # project files by imports.extract_python_imports. Used to expand a search hit to the

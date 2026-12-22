@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -115,3 +116,38 @@ def test_install_model_reports_ready_for_already_cached_model(tmp_path, write_fi
         timeout=60,
     ))
     assert "ready" in output.lower()
+
+
+@pytest.mark.slow
+def test_index_codebase_picks_up_config_edits_without_restart(tmp_path, write_file):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    write_file(tmp_path, "web/plain.py", "def plain_function():\n    return 1\n")
+    write_file(tmp_path, "web/flagged.py", 'KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+
+    async def scenario():
+        params = StdioServerParameters(command=sys.executable, args=[str(PROJECT_ROOT / "mcp_server.py")],
+                                       env={"LAYERGREP_ROOT": str(tmp_path)})
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+
+            async def call(tool, **arguments):
+                result = await session.call_tool(tool, arguments)
+                return "".join(part.text for part in result.content if hasattr(part, "text"))
+
+            before = await call("index_codebase")
+            write_file(tmp_path, ".layergrep.json", json.dumps({
+                "layers": [{"name": "website", "dirs": ["web"]}], "secrets_allowlist": ["web/flagged.py"],
+            }))
+            after = await call("index_codebase")
+            return before, after, await call("layergrep", query="plain_function")
+
+    before, after, found = asyncio.run(asyncio.wait_for(scenario(), timeout=90))
+    assert "secrets detected" in before
+    assert "secrets detected" not in after
+    # plain.py itself was unchanged - its chunk only gets the new layer via reclassification
+    assert "changed=1 unchanged=1" in after
+    assert "[website] [function] plain_function" in found
+    vector_section = found.split("--- website ---")[1]
+    assert "plain_function" in vector_section.split("--- backend/other ---")[0]

@@ -79,9 +79,22 @@ def load_project_config(project_root: Path) -> ProjectConfig:
     it (same pattern as model_config._MODEL_CACHE) - cheap to call repeatedly from
     indexer.py/search.py without threading a loaded-config object through every call site."""
     project_root = project_root.resolve()
-    if project_root in _PROJECT_CONFIG_CACHE:
-        return _PROJECT_CONFIG_CACHE[project_root]
+    if project_root not in _PROJECT_CONFIG_CACHE:
+        _PROJECT_CONFIG_CACHE[project_root] = _read_project_config(project_root)
+    return _PROJECT_CONFIG_CACHE[project_root]
 
+
+def reload_project_config(project_root: Path) -> ProjectConfig:
+    """Re-reads the file and replaces the cached config; an unreadable file raises and leaves
+    the previous one in place. Chunks store their layer/module, so if the result differs the
+    caller must also run db_schema.reclassify_chunks() - search only returns layers that the
+    current config names."""
+    project_root = project_root.resolve()
+    _PROJECT_CONFIG_CACHE[project_root] = _read_project_config(project_root)
+    return _PROJECT_CONFIG_CACHE[project_root]
+
+
+def _read_project_config(project_root: Path) -> ProjectConfig:
     config_path = project_root / _CONFIG_FILENAME
     if not config_path.is_file():
         project_config = ProjectConfig()
@@ -113,7 +126,6 @@ def load_project_config(project_root: Path) -> ProjectConfig:
         )
         logger.info(f"load_project_config({project_root}): loaded {len(layer_rules)} layer rules from {config_path}")
 
-    _PROJECT_CONFIG_CACHE[project_root] = project_config
     return project_config
 
 
@@ -130,8 +142,16 @@ def resolve_data_dir(project_root: Path, project_config: ProjectConfig) -> Path:
     return (project_root / project_config.data_dir).resolve()
 
 
-def classify_layer(file_path: Path, project_config: ProjectConfig) -> str:
-    parts_lower = {p.lower() for p in file_path.parts}
+def _parts_inside_project(file_path: Path, project_root: Path) -> set[str]:
+    """Lowercased path components to match rules against. Folders above project_root say
+    nothing about the file's role; a file outside it has only its full path to go by."""
+    if file_path.is_relative_to(project_root):
+        file_path = file_path.relative_to(project_root)
+    return {p.lower() for p in file_path.parts}
+
+
+def classify_layer(file_path: Path, project_root: Path, project_config: ProjectConfig) -> str:
+    parts_lower = _parts_inside_project(file_path, project_root)
     name_lower = file_path.name.lower()
     for layer, dir_names, file_names in project_config.layer_rules:
         if any(d.lower() in parts_lower for d in dir_names):
@@ -186,7 +206,7 @@ def classify_module(
     component) - shouldn't happen for real source files but avoids an IndexError on a
     degenerate input."""
     if module_rules:
-        parts_lower = {p.lower() for p in file_path.parts}
+        parts_lower = _parts_inside_project(file_path, project_root)
         name_lower = file_path.name.lower()
         for name, dir_names, file_names in module_rules:
             if any(d.lower() in parts_lower for d in dir_names):

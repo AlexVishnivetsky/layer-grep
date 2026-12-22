@@ -129,7 +129,7 @@ def _scan_tree(project_root: Path, max_depth: int = 5) -> tuple[dict[str, str], 
     for path in project_root.rglob("*"):
         if len(path.parts) - root_depth > max_depth:
             continue
-        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.parts):
+        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.relative_to(project_root).parts):
             continue
         if path.is_dir():
             dir_names.setdefault(path.name.lower(), path.name)
@@ -145,7 +145,7 @@ def _has_frontend_extension_signal(project_root: Path, max_files: int = 2000) ->
     without the layer-name shortcut; good enough for a yes/no signal, not exhaustive."""
     checked = 0
     for path in project_root.rglob("*"):
-        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.parts):
+        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.relative_to(project_root).parts):
             continue
         if path.is_file():
             checked += 1
@@ -164,7 +164,7 @@ def _detect_languages(project_root: Path, max_files: int = 5000) -> list[str]:
     found: set[str] = set()
     checked = 0
     for path in project_root.rglob("*"):
-        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.parts):
+        if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in path.relative_to(project_root).parts):
             continue
         if not path.is_file():
             continue
@@ -467,7 +467,7 @@ def suggest_project_config(project_root: Path) -> dict:
         # a vendored copy (e.g. node_modules/some-i18n-pkg/locales/en.json) even though the
         # dir_names dict itself only ever recorded a legitimate, non-vendored occurrence.
         for jf in project_root.rglob(f"{actual}/*.json"):
-            if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in jf.parts):
+            if any(part in _SCAN_EXCLUDED_DIR_NAMES for part in jf.relative_to(project_root).parts):
                 continue
             translations_files.append(str(jf.relative_to(project_root)).replace("\\", "/"))
 

@@ -45,9 +45,10 @@ def iter_source_files(
     root: Path,
     extra_excluded_dirs: frozenset[str] = frozenset(),
     forced_add: frozenset[str] = frozenset(),
+    project_root: Path | None = None,
 ):
     """extra_excluded_dirs entries with no "/" are bare directory names, excluded wherever
-    they occur (like EXCLUDED_DIR_NAMES). Entries containing "/" are root-relative path
+    they occur (like EXCLUDED_DIR_NAMES). Entries containing "/" are project_root-relative path
     prefixes, excluded only at that specific location - needed because a directory name can
     be vendored in one sibling module and legitimate first-party code in another (e.g. a
     vendored UI library bundled under one module's `libraries/`, while a different module's
@@ -57,7 +58,13 @@ def iter_source_files(
     forced_add is the inverse escape hatch: a bare name in EXCLUDED_DIR_NAMES (or in
     extra_excluded_dirs) that this particular project wants indexed anyway - e.g. "target"
     is Cargo's build output in a Rust project, but nothing stops an unrelated Python project
-    from having its own first-party directory that happens to share that name."""
+    from having its own first-party directory that happens to share that name.
+
+    Everything is matched against the path relative to project_root (default: root), so
+    folders above the project don't count, and scanning only a subtree applies the same
+    exclusions as scanning the whole project."""
+    if project_root is None or not root.is_relative_to(project_root):
+        project_root = root
     excluded_names = (EXCLUDED_DIR_NAMES | {e for e in extra_excluded_dirs if "/" not in e}) - forced_add
     excluded_prefixes = [e.strip("/") for e in extra_excluded_dirs if "/" in e]
     for path in root.rglob("*"):
@@ -65,12 +72,11 @@ def iter_source_files(
             continue
         if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue
-        if any(part in excluded_names for part in path.parts):
+        rel = path.relative_to(project_root)
+        if any(part in excluded_names for part in rel.parts):
             continue
-        if excluded_prefixes:
-            rel = path.relative_to(root).as_posix()
-            if any(rel == p or rel.startswith(p + "/") for p in excluded_prefixes):
-                continue
+        if any(rel.is_relative_to(prefix) for prefix in excluded_prefixes):
+            continue
         if path.name.endswith(".min.js"):
             continue
         try:
@@ -143,7 +149,8 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
     to_chunk: list[Path] = []
     unchanged = 0
 
-    for path in iter_source_files(root, project_config.extra_excluded_dirs, project_config.forced_add):
+    for path in iter_source_files(root, project_config.extra_excluded_dirs, project_config.forced_add,
+                                   project_root):
         key = str(path)
         seen_paths.add(key)
         try:
@@ -159,10 +166,12 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
     # only consider paths this scan is actually responsible for - `files` also tracks
     # non-code sources indexed through a separate path (e.g. ru.json via
     # index_json_translations), which iter_source_files() never yields and would otherwise
-    # look "deleted" here on every single run
+    # look "deleted" here on every single run. Same for files outside `root` when only a
+    # subtree is being indexed: they stay as long as they exist.
     deleted_paths = [
         p for p in known_hashes
         if p not in seen_paths and Path(p).suffix.lower() in SUPPORTED_EXTENSIONS
+        and (Path(p).is_relative_to(root) or not Path(p).exists())
     ]
     for p in deleted_paths:
         _forget_file(conn, p)
@@ -240,7 +249,7 @@ def _embed_and_store_chunks(conn: sqlite3.Connection, chunks: list[Chunk], model
             "INSERT INTO chunks (file_path, start_line, end_line, node_type, name, text, layer, "
             "chunk_source_kind, module) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(chunk.file_path), chunk.start_line, chunk.end_line, chunk.node_type, chunk.name, chunk.text,
-             pconfig.classify_layer(chunk.file_path, project_config), chunk.chunk_source_kind,
+             pconfig.classify_layer(chunk.file_path, project_root, project_config), chunk.chunk_source_kind,
              pconfig.classify_module(
                  chunk.file_path, project_root, project_config.module_depth, project_config.module_rules,
              )),

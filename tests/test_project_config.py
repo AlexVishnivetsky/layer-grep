@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 import project_config as pconfig
 
 
@@ -68,17 +70,17 @@ def test_load_project_config_is_cached(tmp_path, write_file):
 
 def test_classify_layer_dir_rule_match():
     cfg = pconfig.ProjectConfig(layer_rules=[("backend/api", ("api",), ())])
-    assert pconfig.classify_layer(Path("/proj/webapp/api/handlers.py"), cfg) == "backend/api"
+    assert pconfig.classify_layer(Path("/proj/webapp/api/handlers.py"), Path("/proj"), cfg) == "backend/api"
 
 
 def test_classify_layer_file_rule_match():
     cfg = pconfig.ProjectConfig(layer_rules=[("constants", (), ("const.py",))])
-    assert pconfig.classify_layer(Path("/proj/webapp/const.py"), cfg) == "constants"
+    assert pconfig.classify_layer(Path("/proj/webapp/const.py"), Path("/proj"), cfg) == "constants"
 
 
 def test_classify_layer_falls_back_to_default():
     cfg = pconfig.ProjectConfig(layer_rules=[("backend/api", ("api",), ())], default_layer="backend/other")
-    assert pconfig.classify_layer(Path("/proj/webapp/daemons/worker.py"), cfg) == "backend/other"
+    assert pconfig.classify_layer(Path("/proj/webapp/daemons/worker.py"), Path("/proj"), cfg) == "backend/other"
 
 
 def test_classify_layer_first_matching_rule_wins():
@@ -87,7 +89,7 @@ def test_classify_layer_first_matching_rule_wins():
         ("models", ("models",), ()),
         ("backend/api", ("api",), ()),
     ])
-    assert pconfig.classify_layer(Path("/proj/api/models/user.py"), cfg) == "models"
+    assert pconfig.classify_layer(Path("/proj/api/models/user.py"), Path("/proj"), cfg) == "models"
 
 
 def test_classify_module_default_depth_one(tmp_path):
@@ -162,3 +164,28 @@ def test_resolve_data_dir_absolute_path_discards_project_root(tmp_path):
     other = tmp_path.parent / "elsewhere"
     cfg = pconfig.ProjectConfig(data_dir=str(other))
     assert pconfig.resolve_data_dir(tmp_path, cfg) == other.resolve()
+
+
+def test_folders_above_project_root_do_not_match_rules():
+    root = Path("/work/api/proj")
+    rules = [("backend/api", ("api",), ())]
+    cfg = pconfig.ProjectConfig(layer_rules=rules, default_layer="other")
+    assert pconfig.classify_layer(root / "web" / "util.py", root, cfg) == "other"
+    assert pconfig.classify_layer(root / "api" / "util.py", root, cfg) == "backend/api"
+    assert pconfig.classify_module(root / "web" / "util.py", root, module_rules=rules) == "web"
+
+
+def test_reload_project_config_picks_up_edits(tmp_path, write_file):
+    pconfig.load_project_config(tmp_path)
+    write_file(tmp_path, ".layergrep.json", json.dumps({"secrets_allowlist": ["a.py"]}))
+    reloaded = pconfig.reload_project_config(tmp_path)
+    assert reloaded.secrets_allowlist == {"a.py"}
+    assert pconfig.load_project_config(tmp_path) is reloaded
+
+
+def test_reload_project_config_keeps_previous_config_on_invalid_json(tmp_path, write_file):
+    before = pconfig.load_project_config(tmp_path)
+    write_file(tmp_path, ".layergrep.json", "{")
+    with pytest.raises(json.JSONDecodeError):
+        pconfig.reload_project_config(tmp_path)
+    assert pconfig.load_project_config(tmp_path) is before

@@ -329,3 +329,13 @@ def test_write_draft_config_never_overwrites_existing(tmp_path, write_file):
     assert out is None
     on_disk = json.loads((tmp_path / ".layergrep.json").read_text(encoding="utf-8"))
     assert on_disk["layers"][0]["name"] == "custom"
+
+
+def test_suggest_config_ignores_folder_names_above_the_root(tmp_path, write_file):
+    root = tmp_path / "build" / "proj"
+    write_file(root, "api/handlers.py", "def foo(): pass\n")
+    write_file(root, "langs/en.json", "{}")
+    draft = init_wizard.suggest_project_config(root)
+    assert draft["_detected_languages"] == ["Python"]
+    assert [layer["name"] for layer in draft["layers"]] == ["backend/api"]
+    assert draft["translations"]["files"] == ["langs/en.json"]
