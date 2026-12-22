@@ -245,13 +245,10 @@ They run via whatever's already installed in your activated dev venv (`language:
 matches a manual `ruff check .`/`mypy .`/`bandit ...` invocation exactly, with nothing to
 keep in sync.
 
-`pip-audit` (checks pinned dependency versions against known CVEs — the gap Dependabot
-leaves, since it only proposes version bumps on a schedule, not whether what's pinned right
-now has a known vulnerability) is advisory everywhere it runs — in CI and in the pre-push
-hook — and never blocks a push or a build. Most findings land in transitive dependencies
-pulled in by `torch`/`sentence-transformers`/`mcp` that this project doesn't control the
-version of directly, so treating every hit as a hard failure would leave the check
-permanently red waiting on upstream.
+`pip-audit` checks installed dependencies against known CVEs. It fails the build in CI, where
+dependencies are freshly installed. The pre-push hook only prints the report, since a local
+venv can hold older transitive packages than a fresh install would resolve to; upgrading the
+listed packages clears it.
 
 ## Related reading
 

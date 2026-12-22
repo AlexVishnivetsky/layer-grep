@@ -29,16 +29,12 @@ jobs:
       - name: Security scan (bandit)
         run: bandit -q -r . --exclude ./tests
 
-      # Advisory, not a gate: continue-on-error keeps this from blocking the job, since most
-      # hits are in transitive deps pulled in by torch/sentence-transformers/mcp that this
-      # project doesn't control the version of directly - still shows up as a non-blocking
-      # warning in the job summary, not hidden like a shell `|| true` would.
-      - name: Dependency vulnerability scan (pip-audit)
-        run: pip-audit --skip-editable --desc
-        continue-on-error: true
-
       # "slow" tests load the real embedding model or spawn the MCP server subprocess -
       # excluded here to keep CI fast and independent of a model download; see README's
       # own `pytest -m "not slow"` for the equivalent quick local run.
       - name: Test (pytest)
         run: pytest -m "not slow"
+
+      # Last, so a newly published CVE can't hide the test results.
+      - name: Dependency vulnerability scan (pip-audit)
+        run: pip-audit --skip-editable --desc
