@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from imports import (
     extract_c_imports,
     extract_imports,
@@ -549,3 +551,16 @@ def test_extract_imports_dispatches_cpp_extensions(tmp_path, write_file):
     edges = extract_imports(src, tmp_path)
     assert len(edges) == 1
     assert edges[0].target == tmp_path / "helpers.hpp"
+
+
+@pytest.mark.parametrize(("filename", "target", "template"), [
+    ("main.py", "helpers.py", "import helpers\nX = {deep}\n"),
+    ("main.js", "helpers.js", "import './helpers';\nconst X = {deep};\n"),
+    ("src/lib.rs", "src/helpers.rs", "mod helpers;\nuse crate::helpers;\nconst X: i32 = {deep};\n"),
+    ("main.c", "helpers.h", '#include "helpers.h"\nint x = {deep};\n'),
+])
+def test_deeply_nested_expression_does_not_hit_recursion_limit(tmp_path, write_file, filename, target, template):
+    write_file(tmp_path, "Cargo.toml", '[package]\nname = "demo"\n')
+    target_path = write_file(tmp_path, target, "")
+    source = write_file(tmp_path, filename, template.format(deep=" + ".join(["1"] * 3000)))
+    assert [edge.target for edge in extract_imports(source, tmp_path)] == [target_path]

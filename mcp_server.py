@@ -247,16 +247,7 @@ def index_codebase(force: bool = False) -> str:
                 if json_stats["secret_skipped"]:
                     lines.append(f"  {rel_path}: secret detected - skipped entirely: {json_stats['secret_skipped']}")
     except model_config.ModelNotCachedError:
-        # index_project() writes files/imports rows for the changed set *before* the embed
-        # step that actually needs the model (see indexer.py), all in the same uncommitted
-        # transaction on this long-lived connection - roll back explicitly here, since (unlike
-        # a genuine crash) the process keeps running and would otherwise carry an open
-        # transaction into the next call, where those files would wrongly look "unchanged"
-        # (their new hash already written, uncommitted) and get silently skipped with no
-        # chunks ever created for them.
-        conn.rollback()
-        logger.info(f"index_codebase force={force}: model not cached, pointing at install_model "
-                    f"(rolled back)")
+        logger.info(f"index_codebase force={force}: model not cached, pointing at install_model")
         return _MODEL_NOT_READY_MESSAGE
     except Exception:
         logger.exception(f"index_codebase FAILED force={force} after {time.monotonic() - t0:.3f}s")

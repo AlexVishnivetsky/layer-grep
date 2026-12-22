@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 import db_schema
@@ -108,6 +109,116 @@ def test_default_db_path_data_dir_relocates_outside_root(tmp_path):
     relocated = indexer.default_db_path(root, "BAAI/bge-m3", data_dir="..")
     assert default == root / ".layergrep" / "bge-m3.db"
     assert relocated == tmp_path.resolve() / ".layergrep" / "bge-m3.db"
+
+
+class _FakeModel:
+    """Stands in for the real embedding model so index_project()'s bookkeeping can be tested
+    without the "slow" marker, i.e. in CI too."""
+    fail = False
+
+    def encode(self, texts, **kwargs):
+        if self.fail:
+            raise RuntimeError("simulated CUDA out of memory")
+        return np.ones((len(texts), model_config.get_embedding_dim(model_config.MODEL_NAME)), dtype=np.float32)
+
+
+@pytest.fixture
+def fake_model(monkeypatch):
+    model = _FakeModel()
+    monkeypatch.setitem(model_config._MODEL_CACHE, model_config.MODEL_NAME, model)
+    return model
+
+
+@pytest.fixture
+def conn(tmp_path, fake_model):
+    connection = db_schema.open_db(tmp_path / "index.db", model_config.MODEL_NAME, tmp_path)
+    yield connection
+    connection.close()
+
+
+def _chunk_names(conn):
+    return {row[0] for row in conn.execute("SELECT name FROM chunks")}
+
+
+_CLEAN = "import helpers\n\ndef handler():\n    return 1\n"
+
+
+@pytest.mark.parametrize(("broken", "stats_key"), [
+    (b'AWS_KEY = "AKIAIOSFODNN7EXAMPLE"\n', "secrets_skipped"),
+    (b"def handler():\n    return '\xef'\n", "parse_errors"),
+])
+def test_file_reverted_after_being_skipped_is_indexed_again(tmp_path, write_file, conn, broken, stats_key):
+    write_file(tmp_path, "helpers.py", "def helper():\n    pass\n")
+    path = write_file(tmp_path, "main.py", _CLEAN)
+    indexer.index_project(conn, tmp_path)
+
+    path.write_bytes(broken)
+    assert len(indexer.index_project(conn, tmp_path)[stats_key]) == 1
+    assert _chunk_names(conn) == {"helper"}
+    assert conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 0
+
+    write_file(tmp_path, "main.py", _CLEAN)
+    indexer.index_project(conn, tmp_path)
+    assert _chunk_names(conn) == {"helper", "handler"}
+    assert conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 1
+
+
+def test_translations_reverted_after_being_skipped_are_indexed_again(tmp_path, write_file, conn):
+    path = write_file(tmp_path, "ru.json", '{"greeting": "hello"}')
+    indexer.index_json_translations(conn, path, tmp_path)
+    write_file(tmp_path, "ru.json", '{"aws_key": "AKIAIOSFODNN7EXAMPLE"}')
+    assert indexer.index_json_translations(conn, path, tmp_path)["secret_skipped"] is not None
+
+    write_file(tmp_path, "ru.json", '{"greeting": "hello"}')
+    assert indexer.index_json_translations(conn, path, tmp_path)["new_entries"] == 1
+
+
+def test_index_project_rolls_back_when_embedding_fails(tmp_path, write_file, conn, fake_model):
+    write_file(tmp_path, "main.py", "def old():\n    return 1\n")
+    indexer.index_project(conn, tmp_path)
+
+    write_file(tmp_path, "main.py", "def new():\n    return 1\n")
+    fake_model.fail = True
+    with pytest.raises(RuntimeError):
+        indexer.index_project(conn, tmp_path)
+    assert _chunk_names(conn) == {"old"}
+
+    fake_model.fail = False
+    assert indexer.index_project(conn, tmp_path)["changed_files"] == 1
+    assert _chunk_names(conn) == {"new"}
+
+
+def test_index_json_translations_rolls_back_when_embedding_fails(tmp_path, write_file, conn, fake_model):
+    path = write_file(tmp_path, "ru.json", '{"old": "x"}')
+    indexer.index_json_translations(conn, path, tmp_path)
+
+    write_file(tmp_path, "ru.json", '{"new": "x"}')
+    fake_model.fail = True
+    with pytest.raises(RuntimeError):
+        indexer.index_json_translations(conn, path, tmp_path)
+    assert conn.execute("SELECT key_path FROM json_entries").fetchall() == [("old",)]
+
+    fake_model.fail = False
+    assert indexer.index_json_translations(conn, path, tmp_path)["changed"] is True
+    assert conn.execute("SELECT key_path FROM json_entries").fetchall() == [("new",)]
+
+
+def test_import_extraction_failure_keeps_chunks_and_the_rest_of_the_run(tmp_path, write_file, conn, monkeypatch):
+    write_file(tmp_path, "bad.py", "def bad():\n    pass\n")
+    write_file(tmp_path, "good.py", "import bad\n\ndef good():\n    pass\n")
+    real_extract_imports = indexer.extract_imports
+
+    def fake_extract_imports(path, project_root):
+        if path.name == "bad.py":
+            raise RecursionError("simulated")
+        return real_extract_imports(path, project_root)
+
+    monkeypatch.setattr(indexer, "extract_imports", fake_extract_imports)
+    stats = indexer.index_project(conn, tmp_path)
+    assert len(stats["parse_errors"]) == 1
+    assert "bad.py" in stats["parse_errors"][0]
+    assert _chunk_names(conn) == {"bad", "good"}
+    assert conn.execute("SELECT COUNT(*) FROM imports").fetchone()[0] == 1
 
 
 @pytest.mark.slow

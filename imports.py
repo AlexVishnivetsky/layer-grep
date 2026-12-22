@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +51,17 @@ class ImportEdge:
 
 def _text(node: Node, source: bytes) -> str:
     return source[node.start_byte:node.end_byte].decode("utf-8")
+
+
+def _iter_nodes(root: Node, children_of: Callable[[Node], list[Node]] = lambda node: node.children) -> Iterator[Node]:
+    """Pre-order, source-order traversal. Iterative because tree depth is unbounded: a chained
+    expression (`a + b + c + ...`) nests one level per operand, so a generated file can go far
+    past Python's recursion limit."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(children_of(node)))
 
 
 def _is_type_checking_condition(if_node: Node, source: bytes) -> bool:
@@ -201,12 +213,8 @@ def extract_python_imports(path: Path, project_root: Path) -> list[ImportEdge]:
 
         add_edge(target, module_display)
 
-    def walk(node: Node) -> None:
-        if node.type == "import_statement":
-            handle_import_statement(node)
-        elif node.type == "import_from_statement":
-            handle_import_from_statement(node)
-        elif node.type == "if_statement" and _is_type_checking_condition(node, source):
+    def runtime_children(node: Node) -> list[Node]:
+        if node.type == "if_statement" and _is_type_checking_condition(node, source):
             # `if TYPE_CHECKING:` never executes at runtime (TYPE_CHECKING is always False) -
             # a common, deliberate idiom for breaking a real circular import while keeping the
             # name available to static type checkers. Treating these imports the same as real
@@ -215,14 +223,14 @@ def extract_python_imports(path: Path, project_root: Path) -> list[ImportEdge]:
             # block (the `if TYPE_CHECKING:` body itself) - an `elif`/`else` branch always
             # executes at runtime regardless of TYPE_CHECKING, so still walk into those.
             consequence = node.child_by_field_name("consequence")
-            for c in node.children:
-                if c != consequence:
-                    walk(c)
-            return
-        for c in node.children:
-            walk(c)
+            return [c for c in node.children if c != consequence]
+        return node.children
 
-    walk(tree.root_node)
+    for node in _iter_nodes(tree.root_node, runtime_children):
+        if node.type == "import_statement":
+            handle_import_statement(node)
+        elif node.type == "import_from_statement":
+            handle_import_from_statement(node)
     return edges
 
 
@@ -289,7 +297,7 @@ def extract_js_imports(path: Path, project_root: Path) -> list[ImportEdge]:
         if target is not None:
             edges.append(ImportEdge(path, target, specifier))
 
-    def walk(node: Node) -> None:
+    for node in _iter_nodes(tree.root_node):
         if node.type in ("import_statement", "export_statement"):
             source_node = node.child_by_field_name("source")
             if source_node is not None:
@@ -301,10 +309,6 @@ def extract_js_imports(path: Path, project_root: Path) -> list[ImportEdge]:
                 first_arg = next((c for c in args.named_children if c.type == "string"), None) if args else None
                 if first_arg is not None:
                     add_edge(first_arg)
-        for c in node.children:
-            walk(c)
-
-    walk(tree.root_node)
     return edges
 
 
@@ -567,7 +571,7 @@ def extract_rust_imports(path: Path, project_root: Path) -> list[ImportEdge]:
 
     edges: list[ImportEdge] = []
 
-    def walk(node: Node) -> None:
+    for node in _iter_nodes(tree.root_node):
         if node.type == "use_declaration":
             inner = node.named_children[0] if node.named_children else None
             if inner is not None:
@@ -575,10 +579,6 @@ def extract_rust_imports(path: Path, project_root: Path) -> list[ImportEdge]:
                     target = _resolve_rust_path(segments, path, project)
                     if target is not None:
                         edges.append(ImportEdge(path, target, "::".join(segments)))
-        for c in node.children:
-            walk(c)
-
-    walk(tree.root_node)
     return edges
 
 
@@ -662,7 +662,7 @@ def extract_c_imports(path: Path, project_root: Path) -> list[ImportEdge]:
 
     edges: list[ImportEdge] = []
 
-    def walk(node: Node) -> None:
+    for node in _iter_nodes(tree.root_node):
         if node.type == "preproc_include":
             path_node = node.child_by_field_name("path")
             if path_node is not None and path_node.type == "string_literal":
@@ -672,10 +672,6 @@ def extract_c_imports(path: Path, project_root: Path) -> list[ImportEdge]:
                     target = _resolve_c_include(specifier, path, project_root)
                     if target is not None:
                         edges.append(ImportEdge(path, target, specifier))
-        for c in node.children:
-            walk(c)
-
-    walk(tree.root_node)
     return edges
 
 
