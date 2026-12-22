@@ -8,6 +8,7 @@ ruff==0.16.1
 mypy==2.3.0
 bandit==1.9.4
 types-tqdm==4.70.0.20261204
+pip-audit==2.10.1
 
 # --- Local git hooks ---
 pre-commit==4.6.1
