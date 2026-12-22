@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -19,3 +20,16 @@ def test_py_modules_lists_every_top_level_module():
 
     actual = {p.stem for p in _REPO_ROOT.glob("*.py")}
     assert actual == declared
+
+
+def _requirement_lines(filename):
+    lines = (_REPO_ROOT / filename).read_text(encoding="utf-8").splitlines()
+    requirements = (re.sub(r"\s*#.*", "", line).strip() for line in lines)
+    return {r for r in requirements if r and not r.startswith("-r ")}
+
+
+def test_requirements_files_match_pyproject():
+    with (_REPO_ROOT / "pyproject.toml").open("rb") as f:
+        project = tomllib.load(f)["project"]
+    assert _requirement_lines("requirements.txt") == set(project["dependencies"])
+    assert _requirement_lines("requirements-dev.txt") == set(project["optional-dependencies"]["dev"])
