@@ -22,15 +22,15 @@ INDEX_SUBDIR = os.environ.get("LAYERGREP_SUBDIR")  # e.g. "backend"; None = whol
 MODEL_NAME = os.environ.get("LAYERGREP_MODEL", model_config.MODEL_NAME)
 
 INDEX_ROOT = (PROJECT_ROOT / INDEX_SUBDIR) if INDEX_SUBDIR else PROJECT_ROOT
-DB_PATH = indexer.default_db_path(PROJECT_ROOT, MODEL_NAME)
 
 # Loaded once at module level (not just inside index_codebase) so layergrep's tool
 # description below can list this project's *actual* configured layers - the exact same
 # mcp_server.py file gets pointed at different projects via LAYERGREP_ROOT/.mcp.json, each
 # with its own .layergrep.json layer set - hardcoding one project's layer names into this
 # shared file would silently mislead whichever LLM client reads this tool's description on
-# every other project.
+# every other project. Loaded before DB_PATH below since DB_PATH needs PROJECT_CONFIG.data_dir.
 PROJECT_CONFIG = pconfig.load_project_config(PROJECT_ROOT)
+DB_PATH = indexer.default_db_path(PROJECT_ROOT, MODEL_NAME, PROJECT_CONFIG.data_dir)
 
 # File, not stdout/stderr: stdout is the stdio MCP transport itself (writing to it would
 # corrupt the protocol), and stderr only shows up via `claude --debug mcp` in the parent's

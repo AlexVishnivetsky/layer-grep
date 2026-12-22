@@ -232,11 +232,16 @@ def index_json_translations(conn: sqlite3.Connection, path: Path, project_root: 
     return {"changed": True, "new_entries": len(entries), "new_chunks": len(chunks)}
 
 
-def default_db_path(root: Path, model_name: str) -> Path:
+def default_db_path(root: Path, model_name: str, data_dir: str | None = None) -> Path:
     """One project = its own .layergrep/ dir; one model = its own file within it,
-    so neither projects nor models ever end up mixed in the same db."""
+    so neither projects nor models ever end up mixed in the same db. data_dir, when given
+    (from ProjectConfig.data_dir), relocates that whole .layergrep/ dir out from under root -
+    see project_config.resolve_data_dir, which this mirrors without importing a ProjectConfig
+    instance here (callers already have one in hand from their own load_project_config call;
+    passing just the raw string keeps this a plain Path-in Path-out function)."""
     model_slug = model_name.split("/")[-1]
-    return root / ".layergrep" / f"{model_slug}.db"
+    base = (root / data_dir).resolve() if data_dir else root
+    return base / ".layergrep" / f"{model_slug}.db"
 
 
 def main() -> None:
@@ -250,7 +255,8 @@ def main() -> None:
     project_root = Path(sys.argv[1])
     index_root = project_root / sys.argv[2] if len(sys.argv) > 2 else project_root
     model_name = model_config.MODEL_NAME
-    db_path = default_db_path(project_root, model_name)
+    project_config = pconfig.load_project_config(project_root)
+    db_path = default_db_path(project_root, model_name, project_config.data_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     conn = open_db(db_path, model_name, project_root)
