@@ -25,8 +25,8 @@ differentiator.
 1. **Chunking** — AST-based (tree-sitter), not fixed-size windows. Functions,
    classes/structs, and methods for `.py`/`.js`/`.jsx`/`.ts`/`.tsx`/`.rs`/`.c`/
    `.h`/`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`; adjacent top-level statements
-   (constants, route registration blocks) get
-   grouped too, so plain data/config files aren't invisible to search. JSON
+   (constants, route registration blocks, the main loop of a script) get
+   grouped too, so plain data/config files and daemons aren't invisible to search. JSON
    files (e.g. translation catalogs) get both an exact literal lookup and
    adaptive size-budgeted chunking for semantic search.
 2. **Secret filtering** — before a changed file is chunked, its content is
