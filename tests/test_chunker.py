@@ -208,6 +208,51 @@ def test_python_conditional_block_alongside_plain_function(tmp_path, write_file)
     assert names == {"plain", "conditional"}
 
 
+@pytest.mark.parametrize("statement", [
+    "for x in items:\n    marker(x)\n",
+    "while True:\n    marker()\n",
+    "match kind:\n    case 1:\n        marker()\n",
+    "assert marker()\n",
+    "raise marker()\n",
+    "del marker\n",
+])
+@pytest.mark.parametrize("guarded", [False, True])
+def test_python_code_outside_functions_chunked(tmp_path, write_file, statement, guarded):
+    # issue #84: the main loop of a service was missing from the index
+    if guarded:
+        statement = "if __name__ == '__main__':\n" + "".join(f"    {line}\n" for line in statement.splitlines())
+    chunks = chunk_file(write_file(tmp_path, "mod.py", statement))
+    assert [c.node_type for c in chunks] == ["block"]
+    assert "marker" in chunks[0].text
+
+
+@pytest.mark.parametrize("ext", ["js", "ts"])
+@pytest.mark.parametrize("statement", [
+    "for (let i = 0; i < 3; i++) { marker(i); }",
+    "for (const a of items) { marker(a); }",
+    "while (a) { marker(); }",
+    "do { marker(); } while (a);",
+    "switch (a) { case 1: marker(); }",
+    "throw marker();",
+    "{ marker(); }",
+    "if (a) marker();",
+    "if (a) { b(); } else { marker(); }",
+    "if (a) { b(); } else if (c) { marker(); }",
+    "if (a) b(); else marker();",
+    "try { a(); } catch (e) { marker(); }",
+    "try { a(); } finally { marker(); }",
+])
+def test_js_code_outside_functions_chunked(tmp_path, write_file, ext, statement):
+    chunks = chunk_file(write_file(tmp_path, f"mod.{ext}", statement + "\n"))
+    assert any("marker" in c.text for c in chunks)
+
+
+def test_js_function_in_else_and_catch_chunked(tmp_path, write_file):
+    src = "if (a) { b(); } else { function first() {} }\ntry { b(); } catch (e) { function second() {} }\n"
+    chunks = chunk_file(write_file(tmp_path, "mod.js", src))
+    assert {"first", "second"} <= {c.name for c in chunks if c.node_type == "function"}
+
+
 def test_python_import_statements_ignored(tmp_path, write_file):
     src = (
         "import os\n"
