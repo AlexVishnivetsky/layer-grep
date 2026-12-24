@@ -243,6 +243,9 @@ def index_codebase(force: bool = False) -> str:
         if stats["secrets_skipped"]:
             lines.append(f"secrets detected - skipped entirely: {len(stats['secrets_skipped'])} "
                           f"(first: {stats['secrets_skipped'][0]})")
+        if stats["size_skipped"]:
+            lines.append(f"over max_file_size_kb={project_config.max_file_size_kb} - skipped entirely: "
+                          f"{len(stats['size_skipped'])} (largest: {', '.join(stats['size_skipped'][:5])})")
 
         for rel_path in project_config.translations_files:
             translations_file = PROJECT_ROOT / rel_path

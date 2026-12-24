@@ -37,7 +37,6 @@ EXCLUDED_DIR_NAMES = {
     ".git", "__pycache__", "node_modules", "dist", "build", ".idea",
     ".venv", "venv", "site-packages", "target",
 }
-MAX_FILE_SIZE = 200_000  # bytes - anything bigger in this codebase is a vendored/bundled file, not hand-written source
 SUPPORTED_EXTENSIONS = set(EXTENSION_LANGS.keys())
 
 
@@ -46,6 +45,8 @@ def iter_source_files(
     extra_excluded_dirs: frozenset[str] = frozenset(),
     forced_add: frozenset[str] = frozenset(),
     project_root: Path | None = None,
+    max_file_size_kb: int = pconfig.ProjectConfig.max_file_size_kb,
+    too_large: list[tuple[int, Path]] | None = None,
 ):
     """extra_excluded_dirs entries with no "/" are bare directory names, excluded wherever
     they occur (like EXCLUDED_DIR_NAMES). Entries containing "/" are project_root-relative path
@@ -62,7 +63,10 @@ def iter_source_files(
 
     Everything is matched against the path relative to project_root (default: root), so
     folders above the project don't count, and scanning only a subtree applies the same
-    exclusions as scanning the whole project."""
+    exclusions as scanning the whole project.
+
+    Files over max_file_size_kb are not yielded; their (size in bytes, path) is appended to
+    too_large, if given."""
     if project_root is None or not root.is_relative_to(project_root):
         project_root = root
     excluded_names = (EXCLUDED_DIR_NAMES | {e for e in extra_excluded_dirs if "/" not in e}) - forced_add
@@ -80,9 +84,12 @@ def iter_source_files(
         if path.name.endswith(".min.js"):
             continue
         try:
-            if path.stat().st_size > MAX_FILE_SIZE:
-                continue
+            size = path.stat().st_size
         except OSError:
+            continue
+        if size > max_file_size_kb * 1000:
+            if too_large is not None:
+                too_large.append((size, path))
             continue
         yield path
 
@@ -148,9 +155,10 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
     new_hashes: dict[str, str] = {}
     to_chunk: list[Path] = []
     unchanged = 0
+    too_large: list[tuple[int, Path]] = []
 
     for path in iter_source_files(root, project_config.extra_excluded_dirs, project_config.forced_add,
-                                   project_root):
+                                   project_root, project_config.max_file_size_kb, too_large):
         key = str(path)
         seen_paths.add(key)
         try:
@@ -229,6 +237,7 @@ def index_project(conn: sqlite3.Connection, root: Path, model_name: str | None =
         "deleted_files": len(deleted_paths),
         "new_chunks": len(all_chunks),
         "secrets_skipped": secrets_skipped,
+        "size_skipped": [f"{p}: {size // 1000} KB" for size, p in sorted(too_large, reverse=True)],
         "parse_errors": parse_errors,
     }
 

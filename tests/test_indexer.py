@@ -8,6 +8,7 @@ import pytest
 import db_schema
 import indexer
 import model_config
+import project_config as pconfig
 
 
 def test_iter_source_files_finds_supported_extensions(tmp_path, write_file):
@@ -76,9 +77,10 @@ def test_iter_source_files_excludes_minified_js(tmp_path, write_file):
 def test_iter_source_files_excludes_oversized_files(tmp_path):
     big = tmp_path / "big.py"
     big.write_text("x = 1\n" * 100_000)
-    assert big.stat().st_size > indexer.MAX_FILE_SIZE
-    found = list(indexer.iter_source_files(tmp_path))
-    assert found == []
+    too_large = []
+    assert list(indexer.iter_source_files(tmp_path, too_large=too_large)) == []
+    assert too_large == [(big.stat().st_size, big)]
+    assert list(indexer.iter_source_files(tmp_path, max_file_size_kb=1000)) == [big]
 
 
 def test_file_hash_changes_with_content(tmp_path, write_file):
@@ -375,6 +377,32 @@ class TestIndexProjectRealModel:
         assert stats3["secrets_skipped"] == []
         names = {row[0] for row in conn.execute("SELECT name FROM chunks")}
         assert names == {"handler"}
+
+    def test_index_project_reports_oversized_files_and_follows_the_limit(self, tmp_path, write_file):
+        def index(limit):
+            write_file(tmp_path, ".layergrep.json", json.dumps({"max_file_size_kb": limit}))
+            pconfig.reload_project_config(tmp_path)
+            stats = indexer.index_project(conn, tmp_path, model_name=model_config.MODEL_NAME, project_root=tmp_path)
+            return stats, {row[0] for row in conn.execute("SELECT name FROM chunks")}
+
+        padding = "# padding\n" * 300
+        write_file(tmp_path, "small.py", "def small():\n    return 1\n")
+        write_file(tmp_path, "big.py", padding + "def big():\n    return 1\n")
+        write_file(tmp_path, "bigger.py", padding * 2 + "def bigger():\n    return 1\n")
+        conn = self._open(tmp_path)
+
+        stats, names = index(1)
+        assert [s.split(": ")[0] for s in stats["size_skipped"]] == [
+            str(tmp_path / "bigger.py"), str(tmp_path / "big.py")]
+        assert names == {"small"}
+
+        stats, names = index(100)
+        assert stats["size_skipped"] == []
+        assert names == {"small", "big", "bigger"}
+
+        stats, names = index(1)
+        assert stats["deleted_files"] == 2
+        assert names == {"small"}
 
     def test_index_project_allowlisted_secret_file_is_indexed_normally(self, tmp_path, write_file):
         # secrets_allowlist is the project-config escape hatch for a known false positive

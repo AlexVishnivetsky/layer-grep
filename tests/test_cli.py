@@ -64,9 +64,12 @@ def test_index_then_search_round_trip(tmp_path, write_file):
                "def update_task_status(user_id):\n"
                "    '''Set operator status for a user.'''\n"
                "    return user_id\n")
+    write_file(tmp_path, "webapp/huge.py", "x = 1\n" * 40_000)
 
     index_result = run_cli("index", "--root", str(tmp_path))
     assert index_result.returncode == 0
+    assert "over max_file_size_kb=200 - skipped entirely (1, largest first):" in index_result.stdout
+    assert "huge.py: 2" in index_result.stdout
     assert (tmp_path / ".layergrep" / "multilingual-e5-small.db").is_file()
 
     search_result = run_cli("update_task_status", "--root", str(tmp_path))
