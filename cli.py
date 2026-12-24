@@ -65,6 +65,11 @@ def _run_index(argv: list[str]) -> None:
         print(f"secrets detected - skipped entirely ({len(stats['secrets_skipped'])}):")
         for s in stats["secrets_skipped"][:20]:
             print(f"  {s}")
+    if stats["size_skipped"]:
+        print(f"over max_file_size_kb={project_config.max_file_size_kb} - skipped entirely "
+              f"({len(stats['size_skipped'])}, largest first):")
+        for s in stats["size_skipped"][:20]:
+            print(f"  {s}")
 
     for rel_path in project_config.translations_files:
         translations_file = project_root / rel_path

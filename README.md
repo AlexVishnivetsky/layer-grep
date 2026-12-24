@@ -172,7 +172,8 @@ been configured yet — never silently reuses another project's layer rules.
   "literal_noise_threshold": 30,
   "import_noise_threshold": 15,
   "data_dir": "..",
-  "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"]
+  "secrets_allowlist": ["ontime/components/config_generator/cdr_processor.py"],
+  "max_file_size_kb": 200
 }
 ```
 
@@ -189,6 +190,7 @@ been configured yet — never silently reuses another project's layer rules.
 | `import_noise_threshold` | `15` | max distinct importers before an import target is treated as a shared utility, not a feature-specific link |
 | `data_dir` | `null` | relocates `.layergrep/` (the index DB + log) out from under the project root — relative to root unless absolute, e.g. `".."` puts it as a sibling of root instead of inside it. For a project root that's synced wholesale to a remote server/shared drive by some outside tool: `.layergrep/` never needs a per-tool exclude rule (or a `.gitignore` entry for that purpose) because it was never inside the synced tree to begin with |
 | `secrets_allowlist` | `[]` | project-root-relative paths (exact match) that are always indexed even if they contain a secret-shaped string — for a file where that's a known false positive (e.g. a comment whose example data coincidentally matches a credential's shape) that you don't want to, or can't, fix with a `# pragma: allowlist secret` line comment in the file itself |
+| `max_file_size_kb` | `200` | source files bigger than this are left out as vendored/bundled code; indexing lists them, so raise the limit if hand-written files show up there |
 
 `layergrep init-config` drafts this file from common Flask/Django/FastAPI/
 Express/React-shaped conventions — review before relying on it, it can't

@@ -125,6 +125,7 @@ def test_index_codebase_picks_up_config_edits_without_restart(tmp_path, write_fi
 
     write_file(tmp_path, "web/plain.py", "def plain_function():\n    return 1\n")
     write_file(tmp_path, "web/flagged.py", 'KEY = "AKIAIOSFODNN7EXAMPLE"\n')
+    write_file(tmp_path, "web/huge.py", "def huge_function():\n" + "    call()\n" * 25_000)
 
     async def scenario():
         params = StdioServerParameters(command=sys.executable, args=[str(PROJECT_ROOT / "mcp_server.py")],
@@ -139,6 +140,7 @@ def test_index_codebase_picks_up_config_edits_without_restart(tmp_path, write_fi
             before = await call("index_codebase")
             write_file(tmp_path, ".layergrep.json", json.dumps({
                 "layers": [{"name": "website", "dirs": ["web"]}], "secrets_allowlist": ["web/flagged.py"],
+                "max_file_size_kb": 400,
             }))
             after = await call("index_codebase")
             return before, after, await call("layergrep", query="plain_function")
@@ -146,8 +148,10 @@ def test_index_codebase_picks_up_config_edits_without_restart(tmp_path, write_fi
     before, after, found = asyncio.run(asyncio.wait_for(scenario(), timeout=90))
     assert "secrets detected" in before
     assert "secrets detected" not in after
+    assert "over max_file_size_kb=200 - skipped entirely: 1 (largest: " in before
+    assert "max_file_size_kb" not in after
     # plain.py itself was unchanged - its chunk only gets the new layer via reclassification
-    assert "changed=1 unchanged=1" in after
+    assert "changed=2 unchanged=1" in after
     assert "[website] [function] plain_function" in found
     vector_section = found.split("--- website ---")[1]
     assert "plain_function" in vector_section.split("--- backend/other ---")[0]

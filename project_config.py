@@ -68,6 +68,9 @@ class ProjectConfig:
     # a project's own source isn't always this tool's call to make (indexing someone else's
     # codebase, a vendored file) - this is the project-config-side equivalent for that case.
     secrets_allowlist: frozenset[str] = frozenset()
+    # Source files bigger than this are left out as vendored/bundled; index_project reports
+    # which ones, since a project can have hand-written files over the default.
+    max_file_size_kb: int = 200
     source: str = "defaults (no .layergrep.json found)"
 
 
@@ -122,6 +125,7 @@ def _read_project_config(project_root: Path) -> ProjectConfig:
             import_noise_threshold=raw.get("import_noise_threshold", 15),
             data_dir=raw.get("data_dir"),
             secrets_allowlist=frozenset(raw.get("secrets_allowlist", [])),
+            max_file_size_kb=raw.get("max_file_size_kb", 200),
             source=str(config_path),
         )
         logger.info(f"load_project_config({project_root}): loaded {len(layer_rules)} layer rules from {config_path}")
