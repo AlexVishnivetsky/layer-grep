@@ -31,7 +31,7 @@ IMPORT_VERSION_GROUPS: dict[str, frozenset[str]] = {
 # (unlike chunking, where every language shares the exact same chunk_file() call site).
 IMPORTS_VERSIONS: dict[str, int] = {
     "python": 2,  # #50: _resolve_from_names now also matches a subpackage, not just a file
-    "js_ts": 1,
+    "js_ts": 2,  # #49: skip TypeScript type-only imports and re-exports
     "rust": 1,
     "c_cpp": 1,
 }
@@ -271,16 +271,44 @@ def _resolve_js_specifier(specifier: str, from_file: Path) -> Path | None:
     return None
 
 
+def _is_type_only_ts_statement(node: Node) -> bool:
+    """Check explicit type modifiers on the whole statement or on every named binding."""
+    def has_type_modifier(item: Node) -> bool:
+        # An ordinary binding named `type` is an identifier, not a keyword token.
+        return any(c.type == "type" for c in item.children)
+
+    if has_type_modifier(node):
+        return True
+    if node.type == "export_statement" and node.has_error:
+        # tree-sitter-typescript 0.23.2 wraps the keyword in ERROR for
+        # `export type *` and `export type * as ns`. Keep other ambiguous exports.
+        parts = [c for c in node.children if c.type != "comment"]
+        return (len(parts) >= 3 and parts[1].is_error and parts[1].text == b"type"
+                and parts[2].type in ("*", "namespace_export"))
+
+    clause = next((c for c in node.named_children if c.type in ("import_clause", "export_clause")), None)
+    if clause is None or clause.has_error:
+        return False
+    if clause.type == "import_clause":
+        # A default import alongside `{ type A }` still contributes a value.
+        if any(c.type == "identifier" for c in clause.named_children):
+            return False
+        clause = next((c for c in clause.named_children if c.type == "named_imports"), None)
+        if clause is None:
+            return False
+    specs = [c for c in clause.named_children if c.type in ("import_specifier", "export_specifier")]
+    return bool(specs) and all(has_type_modifier(s) for s in specs)
+
+
 def extract_js_imports(path: Path, project_root: Path) -> list[ImportEdge]:
-    """`import`/`export ... from` (default, named, namespace, `import type`/`export type` -
-    all of these share the same `import_statement`/`export_statement` node shape with a
-    `source` field, so no special-casing needed per form) and CommonJS `require(...)` calls.
+    """`import`/`export ... from` (excluding explicit type-only dependencies) and CommonJS `require(...)` calls.
     Doesn't cover the rarer TS `import X = require(...)` legacy interop form.
 
     `project_root` is unused here (unlike extract_python_imports, JS/TS specifiers only ever
     resolve relative to the importing file, never to project_root) - kept in the signature
     so extract_imports() can dispatch to either extractor uniformly."""
-    spec = EXTENSION_LANGS[path.suffix.lower()]
+    suffix = path.suffix.lower()
+    spec = EXTENSION_LANGS[suffix]
     source = path.read_bytes()
     parser = Parser(spec.language)
     tree = parser.parse(source)
@@ -300,8 +328,11 @@ def extract_js_imports(path: Path, project_root: Path) -> list[ImportEdge]:
     for node in _iter_nodes(tree.root_node):
         if node.type in ("import_statement", "export_statement"):
             source_node = node.child_by_field_name("source")
-            if source_node is not None:
-                add_edge(source_node)
+            if source_node is None:
+                continue
+            if suffix in (".ts", ".tsx") and _is_type_only_ts_statement(node):
+                continue
+            add_edge(source_node)
         elif node.type == "call_expression":
             fn = node.child_by_field_name("function")
             if fn is not None and fn.type == "identifier" and _text(fn, source) == "require":

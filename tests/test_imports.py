@@ -259,6 +259,40 @@ def test_ts_import_prefers_ts_extension_over_js(tmp_path, write_file):
     assert edges[0].target == tmp_path / "helpers.ts"
 
 
+@pytest.mark.parametrize("filename", ["main.ts", "main.tsx"])
+@pytest.mark.parametrize("statement", [
+    "import type { A }",
+    "import type Default",
+    "import type * as Types",
+    "export type { A }",
+    "export type *",
+    "export type * as Types",
+    "import { type A, /* comment */ type B as C }",
+    "export { type A as C, type B }",
+])
+def test_ts_type_only_statements_add_no_edge(tmp_path, write_file, filename, statement):
+    write_file(tmp_path, "helpers.ts", "")
+    src = write_file(tmp_path, filename, f'{statement} from "./helpers";\n')
+    assert extract_js_imports(src, tmp_path) == []
+
+
+@pytest.mark.parametrize("statement", [
+    'import { type A, value } from "./helpers"',
+    'export { value, type A } from "./helpers"',
+    'import Default, { type A } from "./helpers"',
+    'import { type } from "./helpers"',
+    'import { type as value } from "./helpers"',
+    'export { type as value } from "./helpers"',
+    'import {} from "./helpers"',
+    'export {} from "./helpers"',
+    'import "./helpers"',
+])
+def test_ts_value_and_side_effect_edges_survive(tmp_path, write_file, statement):
+    target = write_file(tmp_path, "helpers.ts", "")
+    src = write_file(tmp_path, "main.tsx", f'{statement};\n')
+    assert [e.target for e in extract_js_imports(src, tmp_path)] == [target]
+
+
 def test_js_import_resolves_to_directory_index(tmp_path, write_file):
     write_file(tmp_path, "helpers/index.js", "export const a = 1;\n")
     src = write_file(tmp_path, "main.js", 'import { a } from "./helpers";\n')
