@@ -31,7 +31,7 @@ detect-secrets==1.5.0
 
 # --- Support ---
 numpy==2.5.1
-tqdm==4.70.0                    # progress bar while indexing files
+tqdm==4.70.2                    # progress bar while indexing files
 
 # --- MCP wrapper (mcp_server.py) ---
 mcp[cli]==2.2.0

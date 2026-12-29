@@ -22,7 +22,7 @@ dependencies = [
     "torch>=2.6.0",
     "sqlite-vec==0.1.9",
     "numpy==2.5.1",
-    "tqdm==4.70.0",
+    "tqdm==4.70.2",
     "mcp[cli]==2.2.0",
     "detect-secrets==1.5.0",
 ]
