@@ -30,7 +30,7 @@ sqlite-vec==0.1.9
 detect-secrets==1.5.0
 
 # --- Support ---
-numpy==2.5.1
+numpy==2.5.5
 tqdm==4.70.0                    # progress bar while indexing files
 
 # --- MCP wrapper (mcp_server.py) ---
